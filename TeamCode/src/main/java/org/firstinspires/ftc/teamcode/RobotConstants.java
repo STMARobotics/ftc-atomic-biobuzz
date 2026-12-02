@@ -44,8 +44,8 @@ public final class RobotConstants {
         // flywheel control, power = kV * target + kP * error
         // TUNE kV first with kP at 0: bump it until the flywheel settles right on target
         public static final double kV = 1.0 / 5800; // TUNE, about 1 / the motor's real top speed
-        public static final double kP = 1.0; // TUNE, 100 rpm low = 5% more power
-        public static final double SHOOT_RPM = 4500; // TUNE, motor rpm not wheel rpm
+        public static final double kP = 0.0; // TUNE, 100 rpm low = 5% more power
+        public static final double SHOOT_RPM = 4000; // TUNE, motor rpm not wheel rpm
         public static final double GATE_OPEN_RPM = 3800; // gate opens once the flywheel is past this
 
         // distance to the goal (in) -> flywheel rpm, pollen hood, nectar hood
@@ -60,10 +60,10 @@ public final class RobotConstants {
     }
 
     public static final class Turret {
-        public static final boolean ENABLED = false; // yaw encoder isn't plugged in, motor stays at 0 until this is true
+        public static final boolean ENABLED = true; // yaw encoder isn't plugged in, motor stays at 0 until this is true
 
         public static final double ENCODER_MAX_VOLTS = 3.3;
-        public static final double ENCODER_RANGE_DEG = 540;
+        public static final double ENCODER_RANGE_DEG = 320;
 
         // hardstops
         public static final double MIN_ANGLE_DEG = 0; // TUNE
@@ -74,9 +74,9 @@ public final class RobotConstants {
         // true if the encoder angle goes up when the turret turns clockwise (seen from above)
         public static final boolean ENCODER_CLOCKWISE_POSITIVE = true; // TUNE
 
-        public static final double kP = 0.0; // TUNE
+        public static final double kP = 1.0; // TUNE
         public static final double kI = 0.0;
-        public static final double kD = 0.0;
+        public static final double kD = 0.1;
 
         public static final double TOLERANCE_DEG = 1.5;
         public static final double MAX_POWER = 0.6;

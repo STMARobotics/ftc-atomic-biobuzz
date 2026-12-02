@@ -84,7 +84,7 @@ public class TurretSubsystem extends SubsystemBase {
         }
 
         double desired = getAngle() + DIR * xOffsetDeg;
-        double reachable = chooseAngle(desired);
+        double reachable = desired;
 
         if (Math.abs(reachable - desired) > 1) {
             // tag is past a hardstop, whip around to the same direction the other way
@@ -120,17 +120,6 @@ public class TurretSubsystem extends SubsystemBase {
      * The turret has 540 degrees so most directions can be reached 2 ways (90 or 450).
      * Gives back the reachable one closest to where we are now, or the clamped angle if none fit.
      */
-    public double chooseAngle(double desiredDeg) {
-        double best = Double.NaN;
-        for (int k = -1; k <= 1; k++) {
-            double candidate = desiredDeg + 360 * k;
-            if (candidate < Turret.MIN_ANGLE_DEG || candidate > Turret.MAX_ANGLE_DEG) continue;
-            if (Double.isNaN(best) || Math.abs(candidate - getAngle()) < Math.abs(best - getAngle())) {
-                best = candidate;
-            }
-        }
-        return Double.isNaN(best) ? Range.clip(desiredDeg, Turret.MIN_ANGLE_DEG, Turret.MAX_ANGLE_DEG) : best;
-    }
 
     public boolean isUnwinding() {
         return unwinding;

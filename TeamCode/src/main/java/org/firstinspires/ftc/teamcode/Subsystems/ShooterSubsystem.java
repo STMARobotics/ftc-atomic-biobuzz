@@ -29,7 +29,7 @@ public class ShooterSubsystem extends SubsystemBase {
     public ShooterSubsystem(HardwareMap hardwareMap) {
         flywheelMotor = hardwareMap.get(DcMotorEx.class, HardwareNames.FLYWHEEL_MOTOR);
         flywheelMotor2 = hardwareMap.get(DcMotorEx.class, HardwareNames.FLYWHEEL_MOTOR_2);
-        flywheelMotor.setDirection(DcMotorSimple.Direction.REVERSE);
+        flywheelMotor2.setDirection(DcMotorSimple.Direction.REVERSE);
 
         // we only need the encoder for reading, the power is ours
         flywheelMotor.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
@@ -59,7 +59,7 @@ public class ShooterSubsystem extends SubsystemBase {
         update();
     }
 
-    // feedforward gets it close, P cleans up the rest and pushes harder when a ball pulls it down
+//     feedforward gets it close, P cleans up the rest and pushes harder when a ball pulls it down
     private void update() {
         if (targetRPM <= 0) {
             power = 0;

@@ -197,6 +197,8 @@ public class ChunkMode extends CommandOpMode {
                 .whenPressed(() -> nectar = Range.clip(nectar + HOOD_STEP, 0, 1));
         gamepad.getGamepadButton(GamepadKeys.Button.DPAD_LEFT)
                 .whenPressed(() -> nectar = Range.clip(nectar - HOOD_STEP, 0, 1));
+        gamepad.getGamepadButton(GamepadKeys.Button.Y)
+                .whenPressed(() -> limelightSubsystem.setPipeline(1));
     }
 
     private boolean intakeHeld() {

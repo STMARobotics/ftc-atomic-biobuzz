@@ -32,7 +32,7 @@ public class AimCommand extends CommandBase {
         }
 
         // only use tx once per camera frame, reusing an old one makes the target run away
-        if (limelightSubsystem.hasTarget() && limelightSubsystem.isNewFrame()) {
+        if (limelightSubsystem.hasTarget()) {
             turretSubsystem.aimAtTag(limelightSubsystem.getXOffset());
         }
     }
