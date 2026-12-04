@@ -48,7 +48,12 @@ public final class RobotConstants {
 
     public static final class Limelight {
         public static final boolean ENABLED = true; // missing from the config just turns auto aim off
-        public static final int TAG_PIPELINE = 0; // TUNE
+        // each pipeline only sees its own alliance's tags (set up in the Limelight web page).
+        // Picked from the alliance chosen in INIT (B red, X blue), blue if none was picked
+        public static final int BLUE_PIPELINE = 0;
+        public static final int RED_PIPELINE = 1;
+        // how many tags make up the rectangle we aim at the middle of
+        public static final int TAGS_IN_RECTANGLE = 4;
         public static final double MAX_STALENESS_MS = 100;
         public static final double ALIVE_STALENESS_MS = 500;
 
@@ -56,7 +61,7 @@ public final class RobotConstants {
         // turret). The tilt is a guess, TUNE: it should be measured
         public static final double CAMERA_HEIGHT_IN = 12.3;
         public static final double CAMERA_ANGLE_DEG = 25.0;
-        public static final double TAG_HEIGHT_IN = 49.7;
+        public static final double TAG_HEIGHT_IN = 49.7; // TUNE, height of the MIDDLE of the 4 tags
         // the distance math assumes a raised cell's tag, so a Hive's lowered cell reads much too far away.
         // Its direction is still good though, turning toward it is often how the raised cell comes into view.
         // So distances stop here, past the end of the shot table anyway
@@ -85,8 +90,8 @@ public final class RobotConstants {
         // no power left to recover after each ball. TUNE, and retune the hoods if you change it
         public static final double SHOOT_RPM = 3700;
         // waiting for the turret to be on a tag, then shoot anyway: a camera that can't see tags shouldn't cost
-        // the match. Long enough for it to finish looking, a sweep can take over 3 s. A dead camera doesn't wait
-        public static double AIM_WAIT_MS = 5000; // TUNE
+        // the match. The turret doesn't search, so no point waiting long. A dead camera doesn't wait
+        public static double AIM_WAIT_MS = 1000; // TUNE
         // gate opens once the flywheel is this close to the target
         public static final double GATE_OPEN_MARGIN_RPM = 150;
 
@@ -113,16 +118,16 @@ public final class RobotConstants {
         // From the sim's physics (gradlew -p sim shotTable), so it's only as true as the sim's guesses.
         // TUNE: replace these with real shots in ShotTuner. Past either end it uses the end point
         public static final ShotLookupTable SHOT_TABLE = new ShotLookupTable()
-                .add(24, 3100, 0.80, 0.90, 0.66)
-                .add(30, 3100, 0.60, 0.70, 0.66)
-                .add(36, 3100, 0.40, 0.40, 0.62)
-                .add(42, 3100, 0.30, 0.30, 0.60)
-                .add(48, 3100, 0.20, 0.20, 0.56)
-                .add(54, 3300, 0.00, 0.20, 0.80)
-                .add(60, 3300, 0.10, 0.20, 0.68) // from here on only some angles go in
-                .add(66, 3400, 0.10, 0.20, 0.72)
-                .add(72, 3500, 0.10, 0.10, 0.76)
-                .add(80, 3600, 0.00, 0.10, 0.80);
+                .add(24, 4000, 0.80, 0.90, 0.66)
+                .add(30, 4000, 0.60, 0.70, 0.66)
+                .add(36, 4000, 0.40, 0.40, 0.62)
+                .add(42, 4000, 0.30, 0.30, 0.60)
+                .add(48, 4000, 0.20, 0.20, 0.56)
+                .add(54, 4000, 0.00, 0.20, 0.80)
+                .add(60, 4000, 0.10, 0.20, 0.68) // from here on only some angles go in
+                .add(66, 4000, 0.10, 0.20, 0.72)
+                .add(72, 4000, 0.10, 0.10, 0.76)
+                .add(80, 4000, 0.00, 0.10, 0.80);
 
         // no tag in view: every shot uses the table at this distance. The camera can't see the tag from
         // up close, so close is the likely reason
@@ -152,58 +157,60 @@ public final class RobotConstants {
     }
 
     public static final class Turret {
-        // false keeps the motor at 0. Turn this off if the turret isn't wired at a comp: it can shut
-        // itself off on a dead encoder (see TurretSubsystem) but it can't know a chain isn't installed
+        // false keeps the motor at 0 (angle still shows in telemetry, handy for checking the encoder)
         public static final boolean ENABLED = true;
 
-        // gear stack: 0V is 0 deg and about 3.3V is about 540 deg, TUNE both
-        public static final double ENCODER_MAX_VOLTS = 3.3;
-        public static final double ENCODER_RANGE_DEG = 540;
+        // encoder volts measured with the turret pushed all the way against each hardstop.
+        // Angle is 0 at the clockwise stop and ENCODER_RANGE_DEG at the counterclockwise stop
+        public static final double CW_STOP_VOLTS = 0.533;
+        public static final double CCW_STOP_VOLTS = 2.294;
+        public static final double ENCODER_RANGE_DEG = 320; // travel between the stops
 
-        // hardstops
-        public static final double MIN_ANGLE_DEG = 0; // TUNE
-        public static final double MAX_ANGLE_DEG = ENCODER_RANGE_DEG; // TUNE
+        // the target never goes past these, a few degrees off the real hardstops. TUNE
+        public static final double MIN_ANGLE_DEG = 5;
+        public static final double MAX_ANGLE_DEG = 315;
 
-        public static final double FORWARD_ANGLE_DEG = ENCODER_RANGE_DEG / 2; // TUNE
+        public static final double FORWARD_ANGLE_DEG = 160; // TUNE, angle when it points straight ahead
 
-        // true if the encoder angle goes up when the turret turns clockwise (seen from above)
-        public static final boolean ENCODER_CLOCKWISE_POSITIVE = true; // TUNE
+        // the angle goes up counterclockwise (follows from the stop volts above, don't change)
+        public static final boolean ENCODER_CLOCKWISE_POSITIVE = false;
+        // flip if the turret runs AWAY from its target
+        public static final boolean MOTOR_REVERSED = false;
 
-        public static final double kP = 0.02; // TUNE on the robot, 30 deg off = full MAX_POWER. From the sim
-        public static final double kI = 0.0;
-        public static final double kD = 0.0;
-        // power per deg/sec the target is moving, so it keeps up instead of trailing behind
-        public static final double kV = 1.0 / 470; // TUNE, from the top speed below
-        public static final double RATE_FILTER_SEC = 0.08;
-
-        // no tag: wait a moment in case it's a blip, then sweep around where it was, wider each pass
-        public static boolean SEARCH_FOR_TAGS = true;
-        public static double SEARCH_AFTER_SEC = 0.75; // TUNE
-        // the camera has to be able to read a tag going past, too fast and it blurs. TUNE on the robot
-        public static double SEARCH_DEG_PER_SEC = 150;
-        // close by first, the tag's rarely behind us. With the camera's view that's most of the way around in
-        // about 1.5 s. Going all the way around first can mean a 3 s trip the wrong way
-        public static final double SEARCH_FIRST_SWEEP_DEG = 75;
-        public static final double SEARCH_WIDER_DEG = 105;
-
-        public static final double TOLERANCE_DEG = 1.5;
-        // close enough to start shooting. A cell is about +-10 deg wide from normal range, and a target that's
-        // moving (shooting on the move) can sit a couple of degrees behind forever. TUNE
-        public static double SHOOT_TOLERANCE_DEG = 4;
+        // motion profile: the setpoint moves toward the goal at most MAX_VEL, speeding up / slowing down at
+        // MAX_ACCEL. power = kV * planned speed + kP * deg behind the plan + kS - kD * (speed - planned speed)
+        // Not final: gamepad 2 tunes these live in ChunkMode, copy the numbers from telemetry back here
+        public static double MAX_VEL = 960; // TUNE, deg/sec. Keep under about MAX_POWER / kV or it can't keep up
+        public static double MAX_ACCEL = 2000; // TUNE, deg/sec^2. Lower = gentler starts and stops
+        public static double kV = 0.01; // TUNE, power per deg/sec of planned speed
+        public static double kP = 0.03; // TUNE, with the profile this only fixes small errors
+        public static double kD = 0.003; // TUNE, power per deg/sec off the plan
+        // D needs a clean speed. The analog encoder's is laggy and noisy, the motor's own encoder is much
+        // better. Its cable has to be plugged into the hub (same port number as the motor)
+        public static final boolean D_FROM_MOTOR_ENCODER = true;
+        // turret degrees per motor encoder tick: goBILDA 312 rpm (537.7 ticks/rev) at 4:1. TUNE, the two
+        // speeds in telemetry should match when it's moving
+        public static final double DEG_PER_MOTOR_TICK = 360.0 / (537.7 * 4);
+        public static double kS = 0.06; // TUNE, raise if it stops a few degrees short
         public static final double MAX_POWER = 0.6;
+        // once it's within TOLERANCE_DEG it stops, and doesn't push again until it's RESTART_DEG off.
+        // The gap is what stops it twitching back and forth over the target
+        public static double TOLERANCE_DEG = 1.5; // TUNE
+        public static double RESTART_DEG = 3.0; // TUNE, raise if it still twitches when on target
+        // the plan got this far ahead of the turret (stuck, held by hand): start the plan over from where it is
+        public static final double PROFILE_RESET_DEG = 30;
+        // the turret can't point into the gap between the stops. When the tag is in there it waits at
+        // the nearer stop, and once the tag is this much closer to the other stop it swings around to it
+        public static double WRAP_HYSTERESIS_DEG = 10;
+
+        // camera says the tags are less than this off center: leave the target alone. TUNE
+        public static double AIM_DEADBAND_DEG = 1.0;
+
+        // close enough to start shooting. TUNE
+        public static double SHOOT_TOLERANCE_DEG = 4;
 
         // how fast the manual turret buttons move it
         public static final double MANUAL_SPEED_DEG_PER_SEC = 90; // TUNE
-
-        // unwind has to travel this far before a tag sighting can end it
-        public static final double UNWIND_MIN_TRAVEL_DEG = 90;
-
-        // safety (see TurretSubsystem): 312rpm at 4:1 is ~470 deg/s flat out
-        public static final double MAX_DEG_PER_SEC = 470;
-        public static final double JUMP_SLACK_DEG = 15; // encoder noise allowance per loop
-        public static final double STALL_MIN_POWER = 0.25; // pushing at least this hard...
-        public static final double STALL_MS = 400; // ...for this long...
-        public static final double STALL_MIN_TRAVEL_DEG = 2; // ...should move it more than this
 
         private Turret() {}
     }

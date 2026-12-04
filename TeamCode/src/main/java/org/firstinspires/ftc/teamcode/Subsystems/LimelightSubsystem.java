@@ -12,40 +12,46 @@ import org.firstinspires.ftc.teamcode.RobotConstants.Limelight;
 import org.firstinspires.ftc.teamcode.util.Alliance;
 import org.firstinspires.ftc.teamcode.util.Devices;
 
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Each alliance has its own pipeline (set up in the Limelight web page to only see that alliance's tags):
+ * blue is Limelight.BLUE_PIPELINE, red is Limelight.RED_PIPELINE.
+ * The goal has 4 tags in a rectangle. We aim at the middle of that rectangle: halfway between the
+ * leftmost and rightmost tag, and halfway between the highest and lowest. tx / ty is how far that
+ * middle is from the crosshair.
+ */
 public class LimelightSubsystem extends SubsystemBase {
 
-    // manual 9.9: tags 30 to 45, 4 on each of the 4 cells
-    private static final int FIRST_TAG_ID = 30;
-    private static final int TAGS_PER_CELL = 4;
-    private static final int CELLS = 4;
-    // where each tag is on its sticker, inches from the center (manual figure 9-15), in ID order
-    private static final double[] TAG_POSITIONS = {-6.5, -2.75, 2.75, 6.5};
-    // another cell has to be this much higher in the frame to switch to it, so noise doesn't flip the aim
-    private static final double SWITCH_CELL_DEG = 3;
-
-    private final Limelight3A limelight;
+    private final Limelight3A limelight; // null when turned off or missing from the config
     private LLResult result;
-    private Alliance alliance = null; // null counts every Hive's tags
-    private boolean cellInView = false;
-    private double cellTx = 0, cellTy = 0, cellArea = 0;
-    private int currentCell = -1;
-    // degrees per inch along the sticker, what a lone tag needs to find the center
-    private final double[] slopeTx = new double[CELLS];
-    private final double[] slopeTy = new double[CELLS];
     private double lastTimestamp = -1;
     private boolean newFrame = false;
+    private Alliance alliance = null;
+    private int pipeline = Limelight.BLUE_PIPELINE;
 
-    // when the tag last showed up / went away, for the seesaw check
-    private boolean hadTarget = false;
-    private long targetChangedNanos = System.nanoTime();
+    // middle of the tags' rectangle, degrees from the crosshair
+    private boolean tagsInView = false;
+    private int tagCount = 0;
+    private double centerTx = 0, centerTy = 0;
+    private String centerFrom = "";
 
-    // null when Limelight.ENABLED is false or it's missing from the config, then there's never a target
+    // where each tag sits relative to the rectangle's middle, learned whenever all of them are in view.
+    // In "tag sizes" (offset in degrees / the tag's size in the image) so it holds at any distance.
+    // tag id -> {x, y}
+    private final Map<Integer, double[]> tagOffsets = new HashMap<>();
+    // how much of each full sighting goes into the learned layout, smooths out noise
+    private static final double LEARN_RATE = 0.2;
+
     public LimelightSubsystem(HardwareMap hardwareMap) {
         limelight = Limelight.ENABLED
                 ? Devices.optional(hardwareMap, Limelight3A.class, HardwareNames.LIMELIGHT)
                 : null;
         if (limelight == null) return;
-        limelight.pipelineSwitch(Limelight.TAG_PIPELINE);
+        limelight.pipelineSwitch(pipeline);
         limelight.start();
     }
 
@@ -57,79 +63,88 @@ public class LimelightSubsystem extends SubsystemBase {
         double timestamp = result == null ? lastTimestamp : result.getTimestamp();
         newFrame = timestamp != lastTimestamp;
         lastTimestamp = timestamp;
-        pickCell();
-
-        boolean has = hasTarget();
-        if (has != hadTarget) {
-            hadTarget = has;
-            targetChangedNanos = System.nanoTime();
-        }
+        findCenter();
     }
 
     /**
-     * Each cell has 4 tags in a row, only ours count. We want the middle of the cell, and that has to hold
-     * up when some of the tags are out of frame (leading a shot pushes them to the edge), so an average
-     * won't do: it jumps every time one drops out. A line through the tags we can see gives the middle
-     * from any of them. With a lone tag we use the slope from the last time we saw two.
-     * With more than one cell in view it's the highest one in the frame: that's the raised one, the one you
-     * can score in. Not the biggest, from beside the Hive the lowered one is closer
+     * Middle of the tags' rectangle.
+     *   All 4 in view: the middle of them, and we learn where each tag sits relative to that middle.
+     *   Only some: each tag we've learned says where the middle is from where it is, we average those.
+     *     That way losing a tag doesn't move the middle (the old way it jumped every time one dropped out)
+     *   Only some and none learned yet: the middle of the ones we see, rough but it turns the right way
      */
-    private void pickCell() {
-        cellInView = false;
-        if (result == null || !result.isValid()) return;
-        int[] n = new int[CELLS];
-        double[] area = new double[CELLS], sumP = new double[CELLS], sumPP = new double[CELLS];
-        double[] sumTx = new double[CELLS], sumPTx = new double[CELLS], sumTy = new double[CELLS], sumPTy = new double[CELLS];
-        for (LLResultTypes.FiducialResult tag : result.getFiducialResults()) {
-            int id = tag.getFiducialId();
-            int cell = (id - FIRST_TAG_ID) / TAGS_PER_CELL;
-            if (id < FIRST_TAG_ID || cell >= CELLS) continue; // not a tag on a cell
-            if (alliance != null && !alliance.ownsTag(id)) continue;
-            double p = TAG_POSITIONS[(id - FIRST_TAG_ID) % TAGS_PER_CELL];
-            n[cell]++;
-            area[cell] += tag.getTargetArea();
-            sumP[cell] += p;
-            sumPP[cell] += p * p;
-            sumTx[cell] += tag.getTargetXDegrees();
-            sumPTx[cell] += p * tag.getTargetXDegrees();
-            sumTy[cell] += tag.getTargetYDegrees();
-            sumPTy[cell] += p * tag.getTargetYDegrees();
+    private void findCenter() {
+        tagsInView = false;
+        tagCount = 0;
+        if (result == null || !result.isValid() || result.getFiducialResults() == null) return;
+        List<LLResultTypes.FiducialResult> tags = result.getFiducialResults();
+        tagCount = tags.size();
+        if (tagCount == 0) return;
+
+        int n = tagCount;
+        int[] id = new int[n];
+        double[] tx = new double[n], ty = new double[n], size = new double[n];
+        double minTx = Double.POSITIVE_INFINITY, maxTx = Double.NEGATIVE_INFINITY;
+        double minTy = Double.POSITIVE_INFINITY, maxTy = Double.NEGATIVE_INFINITY;
+        for (int i = 0; i < n; i++) {
+            LLResultTypes.FiducialResult tag = tags.get(i);
+            id[i] = tag.getFiducialId();
+            tx[i] = tag.getTargetXDegrees();
+            ty[i] = tag.getTargetYDegrees();
+            // area is % of the image, its square root goes with how big the tag looks
+            size[i] = Math.sqrt(Math.max(tag.getTargetArea(), 1e-6));
+            minTx = Math.min(minTx, tx[i]);
+            maxTx = Math.max(maxTx, tx[i]);
+            minTy = Math.min(minTy, ty[i]);
+            maxTy = Math.max(maxTy, ty[i]);
         }
 
-        int best = -1;
-        for (int cell = 0; cell < CELLS; cell++) {
-            if (n[cell] > 0 && (best < 0 || sumTy[cell] / n[cell] > sumTy[best] / n[best])) best = cell;
+        if (n == Limelight.TAGS_IN_RECTANGLE) {
+            centerTx = (minTx + maxTx) / 2;
+            centerTy = (minTy + maxTy) / 2;
+            centerFrom = "all tags";
+            for (int i = 0; i < n; i++) {
+                double offX = (tx[i] - centerTx) / size[i];
+                double offY = (ty[i] - centerTy) / size[i];
+                double[] learned = tagOffsets.get(id[i]);
+                if (learned == null) {
+                    tagOffsets.put(id[i], new double[]{offX, offY});
+                } else {
+                    learned[0] += (offX - learned[0]) * LEARN_RATE;
+                    learned[1] += (offY - learned[1]) * LEARN_RATE;
+                }
+            }
+        } else {
+            double sumX = 0, sumY = 0;
+            int known = 0;
+            for (int i = 0; i < n; i++) {
+                double[] learned = tagOffsets.get(id[i]);
+                if (learned == null) continue;
+                sumX += tx[i] - learned[0] * size[i];
+                sumY += ty[i] - learned[1] * size[i];
+                known++;
+            }
+            if (known > 0) {
+                centerTx = sumX / known;
+                centerTy = sumY / known;
+                centerFrom = "estimated from " + known + " learned tag" + (known == 1 ? "" : "s");
+            } else {
+                centerTx = (minTx + maxTx) / 2;
+                centerTy = (minTy + maxTy) / 2;
+                centerFrom = "rough, hasn't seen all " + Limelight.TAGS_IN_RECTANGLE + " yet";
+            }
         }
-        if (best < 0) return;
-        boolean keep = currentCell >= 0 && n[currentCell] > 0
-                && sumTy[best] / n[best] < sumTy[currentCell] / n[currentCell] + SWITCH_CELL_DEG;
-        int cell = keep ? currentCell : best;
-        currentCell = cell;
-
-        double spread = n[cell] * sumPP[cell] - sumP[cell] * sumP[cell];
-        if (n[cell] >= 2 && spread > 0) {
-            slopeTx[cell] = (n[cell] * sumPTx[cell] - sumP[cell] * sumTx[cell]) / spread;
-            slopeTy[cell] = (n[cell] * sumPTy[cell] - sumP[cell] * sumTy[cell]) / spread;
-        }
-        cellTx = (sumTx[cell] - slopeTx[cell] * sumP[cell]) / n[cell];
-        cellTy = (sumTy[cell] - slopeTy[cell] * sumP[cell]) / n[cell];
-        cellArea = area[cell];
-        cellInView = true;
+        tagsInView = true;
     }
 
     /**
-     * Only tags on this alliance's cells count from now on, null for all of them
+     * Picks that alliance's pipeline. Null leaves it on whatever it was (blue to start)
      */
     public void setAlliance(Alliance alliance) {
+        if (alliance == null || alliance == this.alliance) return;
         this.alliance = alliance;
-    }
-
-    /**
-     * How old the latest frame is, from when the camera took it to now
-     */
-    public double getLatencyMs() {
-        if (result == null) return 0;
-        return result.getCaptureLatency() + result.getTargetingLatency() + result.getStaleness();
+        pipeline = alliance == Alliance.RED ? Limelight.RED_PIPELINE : Limelight.BLUE_PIPELINE;
+        if (limelight != null) limelight.pipelineSwitch(pipeline);
     }
 
     /**
@@ -140,79 +155,58 @@ public class LimelightSubsystem extends SubsystemBase {
     }
 
     /**
-     * False when it's turned off or missing from the config, then nothing should wait on a target
+     * How old the latest frame is in ms, from when the camera took it to now
+     */
+    public double getLatencyMs() {
+        if (result == null) return 0;
+        return result.getCaptureLatency() + result.getTargetingLatency() + result.getStaleness();
+    }
+
+    /**
+     * False when it's turned off or missing from the config
      */
     public boolean isPresent() {
         return limelight != null;
     }
 
     /**
-     * Whether the camera is still sending frames, tag or no tag. No point looking for a tag with a dead camera
+     * Whether the camera is still sending frames, tag or no tag
      */
     public boolean isAlive() {
         return result != null && result.getStaleness() <= Limelight.ALIVE_STALENESS_MS;
     }
 
-    public void setPipeline(int pipeline) {
-        if (limelight != null) limelight.pipelineSwitch(pipeline);
-    }
-
     public boolean hasTarget() {
-        return cellInView
+        return tagsInView
                 && result != null
                 && result.getStaleness() <= Limelight.MAX_STALENESS_MS;
-    }
-
-    /**
-     * How long the tag has been in view without dropping out, 0 if we can't see it
-     */
-    public double msTargetVisible() {
-        return hadTarget ? (System.nanoTime() - targetChangedNanos) / 1e6 : 0;
-    }
-
-    /**
-     * How long the tag has been out of view, 0 if we can see it
-     */
-    public double msTargetHidden() {
-        return hadTarget ? 0 : (System.nanoTime() - targetChangedNanos) / 1e6;
-    }
-
-    /**
-     * The tag is hidden when the seesaw is tipped toward us, so seeing it steadily means we can score.
-     * Only trust this once we're parked facing the target.
-     */
-    public boolean seesawScorable() {
-        return msTargetVisible() >= Limelight.SEESAW_CONFIRM_MS;
     }
 
     /**
      * Degrees to the target, positive is right. 0 if there's no target
      */
     public double getXOffset() {
-        return hasTarget() ? cellTx : 0.0;
+        return hasTarget() ? centerTx : 0.0;
     }
 
     public double getYOffset() {
-        return hasTarget() ? cellTy : 0.0;
+        return hasTarget() ? centerTy : 0.0;
     }
 
     /**
-     * Distance to the target in inches from ty, or NaN if there's no target
+     * Distance to the goal in inches from the center's ty, or NaN if there's no target.
+     * TAG_HEIGHT_IN has to be the height of the rectangle's middle for this to be right
      */
     public double getDistance() {
-        if (!hasTarget()) {
-            return Double.NaN;
-        }
-        double angle = Math.toRadians(Limelight.CAMERA_ANGLE_DEG + cellTy);
-        double tangent = Math.tan(angle);
-        if (tangent <= 0) {
-            return Double.NaN;
-        }
-        return (Limelight.TAG_HEIGHT_IN - Limelight.CAMERA_HEIGHT_IN) / tangent;
+        if (!hasTarget()) return Double.NaN;
+        double tangent = Math.tan(Math.toRadians(Limelight.CAMERA_ANGLE_DEG + centerTy));
+        if (tangent <= 0) return Double.NaN;
+        return Math.min((Limelight.TAG_HEIGHT_IN - Limelight.CAMERA_HEIGHT_IN) / tangent,
+                Limelight.MAX_TARGET_DISTANCE_IN);
     }
 
     public double getArea() {
-        return hasTarget() ? cellArea : 0.0;
+        return hasTarget() ? result.getTa() : 0.0;
     }
 
     public void stop() {
@@ -221,16 +215,26 @@ public class LimelightSubsystem extends SubsystemBase {
 
     public void telemetrize(Telemetry telemetry) {
         if (limelight == null) {
-            telemetry.addData("Limelight", "off");
+            telemetry.addData("Limelight", Limelight.ENABLED ? "MISSING from config" : "off in RobotConstants");
             return;
         }
+        telemetry.addData("Limelight alive", isAlive());
+        telemetry.addData("Limelight pipeline", "%d (%s)%s", pipeline,
+                alliance != null ? alliance : "no alliance picked, blue",
+                result != null && result.getPipelineIndex() != pipeline ? "  camera says " + result.getPipelineIndex() : "");
         telemetry.addData("Limelight has target", hasTarget());
-        telemetry.addData("Tags from", alliance != null ? alliance : "ANY HIVE, pick an alliance in INIT");
-        telemetry.addData("Tracking tags", hasTarget()
-                ? (FIRST_TAG_ID + currentCell * TAGS_PER_CELL) + "-" + (FIRST_TAG_ID + currentCell * TAGS_PER_CELL + TAGS_PER_CELL - 1)
-                : "none");
-        telemetry.addData("Seesaw scorable", seesawScorable());
+        telemetry.addData("Tags seen", "%d %s", tagCount, tagIds());
+        if (hasTarget()) telemetry.addData("Tag center", centerFrom);
+        telemetry.addData("Tags learned", tagOffsets.size());
         telemetry.addData("Limelight tx (deg)", "%.2f", getXOffset());
         telemetry.addData("Limelight ty (deg)", "%.2f", getYOffset());
+        telemetry.addData("Tag distance (in)", "%.1f", getDistance());
+    }
+
+    private List<Integer> tagIds() {
+        List<Integer> ids = new ArrayList<>();
+        if (result == null || result.getFiducialResults() == null) return ids;
+        for (LLResultTypes.FiducialResult tag : result.getFiducialResults()) ids.add(tag.getFiducialId());
+        return ids;
     }
 }

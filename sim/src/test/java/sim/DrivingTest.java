@@ -133,7 +133,7 @@ class DrivingTest extends SimTest {
         assertEquals(1, SimSettings.get("Drive.BIAS_MAX_TURN"), 0, "it should stop at the top of its range");
         assertEquals(false, SimSettings.set("Drive.NOT_A_THING", 1));
         String json = SimSettings.json();
-        for (String name : new String[]{"Drive.BIAS_kP", "Shooter.LEAD_SHOTS", "Turret.SEARCH_DEG_PER_SEC", "SimCollisions.bistableTorque"}) {
+        for (String name : new String[]{"Drive.BIAS_kP", "Shooter.LEAD_SHOTS", "Turret.SHOOT_TOLERANCE_DEG","SimCollisions.bistableTorque"}) {
             assertTrue(json.contains("\"" + name + "\""), name + " should be on the page");
         }
     }

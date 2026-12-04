@@ -3,10 +3,10 @@ package org.firstinspires.ftc.teamcode.Subsystems;
 import com.qualcomm.robotcore.hardware.AnalogInput;
 import com.qualcomm.robotcore.hardware.DcMotor;
 import com.qualcomm.robotcore.hardware.DcMotorEx;
+import com.qualcomm.robotcore.hardware.DcMotorSimple;
 import com.qualcomm.robotcore.hardware.HardwareMap;
 import com.qualcomm.robotcore.util.Range;
 import com.seattlesolvers.solverslib.command.SubsystemBase;
-import com.seattlesolvers.solverslib.controller.PIDController;
 
 import org.firstinspires.ftc.robotcore.external.Telemetry;
 import org.firstinspires.ftc.teamcode.RobotConstants.HardwareNames;
@@ -16,41 +16,59 @@ import org.firstinspires.ftc.teamcode.util.Devices;
 import java.util.function.DoubleSupplier;
 
 /**
- * 540 degree turret. Angles are degrees from the absolute encoder, periodic() pids to the target.
- * If the tag is past a hardstop it unwinds 360 the other way, adding however much the robot
- * rotated so we still end up on the tag. Seeing a tag after 90 degrees of travel ends it early.
+ * Turret, angle from the analog encoder (0 at the clockwise stop, up counterclockwise).
  *
- * Safety: an unplugged analog encoder reads ~0V, which looks exactly like a real 0 degrees, so
- * instead we watch for things that can't physically happen and shut the turret off (latched until
- * the OpMode restarts) when we see them:
- *   the angle jumps more than the motor could move it in one loop
- *   we're pushing one way the whole time but it stays put (dead encoder, jammed, cable caught)
+ * Motion profile: the goal can jump (a new tag, a bumper step, swinging around), but the setpoint the
+ * turret actually follows moves toward it at no more than MAX_VEL, speeding up and slowing down at
+ * MAX_ACCEL. Power = kV * the setpoint's speed (does most of the work) + kP * how far behind the setpoint
+ * we are + kS to get past friction - kD * our speed. Once it's there it rests until it's RESTART_DEG off.
+ *
+ * Tag tracking: each camera frame tells us which way the tag is on the FIELD (gyro heading + turret +
+ * tx). We keep pointing that way using the gyro as the robot turns, even with the tag out of view. That
+ * also handles the gap between the stops: when the tag's direction goes into the gap it waits at the nearer
+ * stop, and swings around to the other one once the tag is closer to that side.
+ *
+ * Checking it on the robot (ChunkMode telemetry):
+ *   1. Set Turret.ENABLED = false, turn the turret by hand. "Turret angle" should read about 0 at the
+ *      clockwise stop and about 320 at the counterclockwise stop. If not, re-measure the STOP_VOLTS.
+ *   2. Set ENABLED back to true. If the turret runs away from its target and slams a hardstop,
+ *      flip MOTOR_REVERSED.
+ *   3. Tune with gamepad 2 in ChunkMode (see there).
  */
 public class TurretSubsystem extends SubsystemBase {
 
     private final DcMotorEx turretMotor; // null if missing from the config
     private final AnalogInput yawEncoder; // null if missing from the config
-    private final PIDController controller = new PIDController(Turret.kP, Turret.kI, Turret.kD);
-
     private final DoubleSupplier headingRad;
 
-    // flips tx and the heading compensation if the encoder counts the other way
+    // +1 if a bigger encoder angle means clockwise. tx is positive to the right = clockwise
     private static final double DIR = Turret.ENCODER_CLOCKWISE_POSITIVE ? 1.0 : -1.0;
 
-    private double targetAngle;
-    private double targetRate = 0; // deg/sec the target is moving, from track()
-    private boolean unwinding = false;
-    private double unwindTarget;
-    private double headingAtUnwind;
-    private double angleAtUnwind;
-
-    private double writtenPower = Double.NaN;
-    private String fault = null;
-    private double lastAngle = Double.NaN;
+    private double goalAngle; // where we want to end up
+    private double setpoint; // where the profile says we should be right now
+    private double setpointVel = 0; // deg/sec
     private long lastNanos = 0;
-    private double pushDirection = 0;
-    private long pushingSinceNanos = 0;
-    private double angleWhenPushStarted = 0;
+    private double power = 0;
+    private boolean settled = false; // on the goal and resting, see RESTART_DEG
+
+    // the tag's direction on the field (deg, same frame as the gyro), NaN until we've seen it
+    private double tagFieldDeg = Double.NaN;
+
+    // the last half second of turret angles and gyro headings. A camera frame is from the past, so it has to
+    // be matched with where the turret and robot were when it was taken. Also used for speed
+    private static final int HISTORY = 64;
+    private final long[] historyNanos = new long[HISTORY];
+    private final double[] historyAngle = new double[HISTORY];
+    private final double[] historyHeading = new double[HISTORY];
+    private int historyNext = 0;
+    private int historyCount = 0;
+
+    // analog speed is measured over this long instead of one loop, one loop's noise looks like big speeds
+    private static final double VELOCITY_WINDOW_SEC = 0.06;
+    private double analogVelocity = 0;
+    private double motorVelocity = 0;
+    private boolean motorEncoderSeen = false; // it's read something, so the cable is plugged in
+    private double velocity = 0; // the one D uses
 
     /**
      * @param headingRad robot heading in radians, counterclockwise positive (drivetrain::heading)
@@ -59,135 +77,184 @@ public class TurretSubsystem extends SubsystemBase {
         this.headingRad = headingRad;
         turretMotor = Devices.optional(hardwareMap, DcMotorEx.class, HardwareNames.TURRET_MOTOR);
         yawEncoder = Devices.optional(hardwareMap, AnalogInput.class, HardwareNames.TURRET_ENCODER);
-        if (turretMotor != null) turretMotor.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
-        if (turretMotor == null || yawEncoder == null) fault = "missing from config";
-        controller.setTolerance(Turret.TOLERANCE_DEG);
-        targetAngle = getAngle(); // hold where we start instead of swinging to home
+        if (turretMotor != null) {
+            turretMotor.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
+            turretMotor.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
+            turretMotor.setDirection(Turret.MOTOR_REVERSED
+                    ? DcMotorSimple.Direction.REVERSE : DcMotorSimple.Direction.FORWARD);
+        }
+        goalAngle = clamp(getAngle()); // hold where we start instead of swinging somewhere
+        setpoint = goalAngle;
     }
 
     @Override
     public void periodic() {
-        if (!Turret.ENABLED || fault != null) {
-            setPower(0);
-            return;
-        }
         double angle = getAngle();
-        if (unwinding) {
-            double headingChange = Math.toDegrees(headingRad.getAsDouble() - headingAtUnwind);
-            setTarget(unwindTarget + DIR * headingChange);
-            if (isAtTarget()) {
-                unwinding = false;
-            }
-        }
-        double feedforward = unwinding ? 0 : Turret.kV * targetRate;
-        double power = Range.clip(controller.calculate(angle, targetAngle) + feedforward, -Turret.MAX_POWER, Turret.MAX_POWER);
-        checkHealth(angle, power);
-        setPower(fault == null ? power : 0);
-    }
-
-    private void checkHealth(double angle, double power) {
         long now = System.nanoTime();
-        if (!Double.isNaN(lastAngle) && lastNanos != 0) {
-            double dt = (now - lastNanos) / 1e9;
-            double possible = Turret.MAX_DEG_PER_SEC * dt + Turret.JUMP_SLACK_DEG;
-            if (Math.abs(angle - lastAngle) > possible) {
-                fault = String.format("encoder jumped %.0f deg", Math.abs(angle - lastAngle));
-            }
-        }
-        lastAngle = angle;
+        double dt = lastNanos == 0 ? 0 : Math.min((now - lastNanos) / 1e9, 0.1);
         lastNanos = now;
 
-        // the clock starts over whenever it moves or we push the other way. Just comparing to where it was
-        // 400 ms ago isn't enough: swinging out and whipping back through there looks like it never moved
-        double direction = Math.abs(power) >= Turret.STALL_MIN_POWER ? Math.signum(power) : 0;
-        if (direction == 0 || direction != pushDirection
-                || Math.abs(angle - angleWhenPushStarted) >= Turret.STALL_MIN_TRAVEL_DEG) {
-            pushDirection = direction;
-            pushingSinceNanos = now;
-            angleWhenPushStarted = angle;
-        } else if ((now - pushingSinceNanos) / 1e6 >= Turret.STALL_MS) {
-            fault = "not moving (encoder, jam or cable)";
-        }
-    }
+        measureSpeed(angle, now);
+        remember(angle, now);
 
-    private void setPower(double power) {
-        if (turretMotor == null || power == writtenPower) return;
-        writtenPower = power;
+        if (!Turret.ENABLED || turretMotor == null || yawEncoder == null) {
+            power = 0;
+            setpoint = angle; // so it doesn't jump when it comes back
+            setpointVel = 0;
+            if (turretMotor != null) turretMotor.setPower(0);
+            return;
+        }
+
+        // the setpoint got way ahead of the turret (stalled, held by hand): start the profile over from here
+        if (Math.abs(setpoint - angle) > Turret.PROFILE_RESET_DEG) {
+            setpoint = angle;
+            setpointVel = velocity;
+        }
+        stepProfile(dt);
+
+        double goalError = goalAngle - angle;
+        boolean profileDone = setpoint == goalAngle && setpointVel == 0;
+        if (profileDone && Math.abs(goalError) <= Turret.TOLERANCE_DEG) settled = true;
+        else if (Math.abs(goalError) > Turret.RESTART_DEG) settled = false;
+
+        if (settled) {
+            power = 0; // close enough, rest until it's properly off again
+        } else {
+            double error = setpoint - angle;
+            double pushDirection = setpointVel != 0 ? Math.signum(setpointVel) : Math.signum(error);
+            // D is on how fast the turret's actually turning compared to the plan
+            power = Turret.kV * setpointVel
+                    + Turret.kP * error
+                    - Turret.kD * (velocity - setpointVel)
+                    + Turret.kS * pushDirection;
+            power = Range.clip(power, -Turret.MAX_POWER, Turret.MAX_POWER);
+        }
         turretMotor.setPower(power);
     }
 
     /**
-     * Null when healthy, otherwise why the turret shut itself off
+     * Moves the setpoint toward the goal: no faster than MAX_VEL, and slowing down in time to stop on it
      */
-    public String getFault() {
-        return Turret.ENABLED ? fault : null;
+    private void stepProfile(double dt) {
+        if (dt <= 0) return;
+        double distance = goalAngle - setpoint;
+        double maxStep = Turret.MAX_ACCEL * dt;
+        // fastest speed we can still stop from in the distance left
+        double wanted = Math.signum(distance)
+                * Math.min(Turret.MAX_VEL, Math.sqrt(2 * Turret.MAX_ACCEL * Math.abs(distance)));
+        setpointVel += Range.clip(wanted - setpointVel, -maxStep, maxStep);
+        double next = setpoint + setpointVel * dt;
+        // got there (or would go past): stop on it
+        if (Math.abs(distance) < 1e-6 || Math.signum(goalAngle - next) != Math.signum(distance)) {
+            setpoint = goalAngle;
+            setpointVel = 0;
+        } else {
+            setpoint = next;
+        }
+    }
+
+    private void measureSpeed(double angle, long now) {
+        int old = indexAt(now - (long) (VELOCITY_WINDOW_SEC * 1e9));
+        if (old >= 0 && now > historyNanos[old]) {
+            analogVelocity = (angle - historyAngle[old]) / ((now - historyNanos[old]) / 1e9);
+        }
+        if (turretMotor != null) {
+            double ticksPerSec = turretMotor.getVelocity();
+            if (Math.abs(ticksPerSec) > 5) motorEncoderSeen = true;
+            motorVelocity = ticksPerSec * Turret.DEG_PER_MOTOR_TICK;
+        }
+        velocity = Turret.D_FROM_MOTOR_ENCODER && motorEncoderSeen ? motorVelocity : analogVelocity;
+    }
+
+    private void remember(double angle, long now) {
+        historyNanos[historyNext] = now;
+        historyAngle[historyNext] = angle;
+        historyHeading[historyNext] = Math.toDegrees(headingRad.getAsDouble());
+        historyNext = (historyNext + 1) % HISTORY;
+        historyCount = Math.min(historyCount + 1, HISTORY);
     }
 
     /**
-     * Aims at an angle, clamped to the hardstops. Cancels any unwind
+     * Go to an encoder angle, clamped to the stops. Stops following the tag until the next sighting
      */
     public void aimAtAngle(double angleDeg) {
-        unwinding = false;
-        targetRate = 0;
-        setTarget(angleDeg);
+        goalAngle = clamp(angleDeg);
+        tagFieldDeg = Double.NaN;
     }
 
     /**
-     * Follows a moving target, call it every loop. If it's past a hardstop this unwinds 360 the other
-     * way, and while unwinding it's ignored until we've moved far enough
-     * @param rateDegPerSec how fast desiredDeg is changing
+     * A camera frame saw the tag. Call once per NEW frame
+     * @param txDeg how far right of the crosshair the tag was
+     * @param frameAgeMs how old the frame is, so it's matched with where the turret and robot were then
      */
-    public void track(double desiredDeg, double rateDegPerSec) {
-        if (unwinding) {
-            if (Math.abs(getAngle() - angleAtUnwind) < Turret.UNWIND_MIN_TRAVEL_DEG) return;
-            unwinding = false;
-        }
-
-        double reachable = chooseAngle(desiredDeg);
-        if (Math.abs(reachable - desiredDeg) > 1) {
-            // tag is past a hardstop, whip around to the same direction the other way
-            unwinding = true;
-            unwindTarget = reachable;
-            headingAtUnwind = headingRad.getAsDouble();
-            angleAtUnwind = getAngle();
-        }
-        boolean clamped = reachable <= Turret.MIN_ANGLE_DEG || reachable >= Turret.MAX_ANGLE_DEG;
-        targetRate = clamped ? 0 : rateDegPerSec;
-        setTarget(reachable);
+    public void sawTag(double txDeg, double frameAgeMs) {
+        int i = indexAt(System.nanoTime() - (long) (frameAgeMs * 1e6));
+        double angleThen = i >= 0 ? historyAngle[i] : getAngle();
+        double headingThen = i >= 0 ? historyHeading[i] : Math.toDegrees(headingRad.getAsDouble());
+        tagFieldDeg = headingThen + turretBearing(angleThen) - txDeg;
     }
 
     /**
-     * Aims using the limelight tx, call this once per new camera frame (the target holds in between).
-     * While unwinding it's ignored until we've moved far enough, then we take over from there.
+     * Points at where the tag is on the field, using the gyro for how the robot's turned since. Call every
+     * loop. Does nothing until the tag's been seen
      */
-    public void aimAtTag(double xOffsetDeg) {
-        track(getAngle() + DIR * xOffsetDeg, 0);
+    public void followTag() {
+        if (Double.isNaN(tagFieldDeg)) return;
+        double bearing = tagFieldDeg - Math.toDegrees(headingRad.getAsDouble()); // relative to the robot
+        goalAngle = wrapToReachable(Turret.FORWARD_ANGLE_DEG + toAngleChange(bearing));
+    }
+
+    public boolean knowsWhereTagIs() {
+        return !Double.isNaN(tagFieldDeg);
     }
 
     /**
      * Which way the turret points relative to the robot's front, counterclockwise positive
      */
-    public double getBearingDeg() {
-        return -DIR * (getAngle() - Turret.FORWARD_ANGLE_DEG);
+    private static double turretBearing(double angleDeg) {
+        return -DIR * (angleDeg - Turret.FORWARD_ANGLE_DEG);
     }
 
     /**
-     * Turns a change in bearing (counterclockwise) into a change in encoder angle
+     * A counterclockwise bearing change as an encoder angle change
      */
-    public static double toAngleChange(double bearingChangeDeg) {
-        return -DIR * bearingChangeDeg;
-    }
-
-    private void setTarget(double angleDeg) {
-        targetAngle = Range.clip(angleDeg, Turret.MIN_ANGLE_DEG, Turret.MAX_ANGLE_DEG);
+    private static double toAngleChange(double bearingDeg) {
+        return -DIR * bearingDeg;
     }
 
     /**
-     * Moves the target clockwise (negative is counterclockwise), clamped to the hardstops.
-     * Cancels any unwind
+     * The same direction as angleDeg (give or take 360) inside the stops. If it's in the gap between the
+     * stops, the nearer stop, with some stickiness so a tag sitting in the gap doesn't swing it back and forth
+     */
+    private double wrapToReachable(double angleDeg) {
+        double min = Turret.MIN_ANGLE_DEG, max = Turret.MAX_ANGLE_DEG;
+        double a = min + (((angleDeg - min) % 360) + 360) % 360; // now in [min, min + 360)
+        if (a <= max) return a;
+        double pastMax = a - max;
+        double beforeMin = min + 360 - a;
+        boolean atMaxSide = goalAngle > (min + max) / 2;
+        if (atMaxSide) return beforeMin + Turret.WRAP_HYSTERESIS_DEG < pastMax ? min : max;
+        return pastMax + Turret.WRAP_HYSTERESIS_DEG < beforeMin ? max : min;
+    }
+
+    /**
+     * The newest history sample at or before this time, the oldest one if they're all newer, -1 if empty
+     */
+    private int indexAt(long nanos) {
+        if (historyCount == 0) return -1;
+        int newest = (historyNext - 1 + HISTORY) % HISTORY;
+        for (int n = 0; n < historyCount; n++) {
+            int i = (newest - n + HISTORY) % HISTORY;
+            if (historyNanos[i] <= nanos) return i;
+        }
+        return (historyNext - historyCount + HISTORY) % HISTORY;
+    }
+
+    /**
+     * Moves the goal clockwise (negative is counterclockwise)
      */
     public void nudgeClockwise(double deltaDeg) {
-        aimAtAngle(targetAngle + DIR * deltaDeg);
+        aimAtAngle(goalAngle + DIR * deltaDeg);
     }
 
     public void aimForward() {
@@ -198,49 +265,49 @@ public class TurretSubsystem extends SubsystemBase {
         aimAtAngle(getAngle());
     }
 
-    /**
-     * The turret has 540 degrees so most directions can be reached 2 ways (90 or 450).
-     * Gives back the reachable one closest to where we are now, or the clamped angle if none fit.
-     */
-    public double chooseAngle(double desiredDeg) {
-        double best = Double.NaN;
-        for (int k = -1; k <= 1; k++) {
-            double candidate = desiredDeg + 360 * k;
-            if (candidate < Turret.MIN_ANGLE_DEG || candidate > Turret.MAX_ANGLE_DEG) continue;
-            if (Double.isNaN(best) || Math.abs(candidate - getAngle()) < Math.abs(best - getAngle())) {
-                best = candidate;
-            }
-        }
-        return Double.isNaN(best) ? Range.clip(desiredDeg, Turret.MIN_ANGLE_DEG, Turret.MAX_ANGLE_DEG) : best;
-    }
-
-    public boolean isUnwinding() {
-        return unwinding;
+    private static double clamp(double angleDeg) {
+        return Range.clip(angleDeg, Turret.MIN_ANGLE_DEG, Turret.MAX_ANGLE_DEG);
     }
 
     public boolean isAtTarget() {
-        return Math.abs(targetAngle - getAngle()) <= Turret.TOLERANCE_DEG;
+        return Math.abs(goalAngle - getAngle()) <= Turret.TOLERANCE_DEG;
     }
 
     public boolean isReadyToShoot() {
-        return !unwinding && Math.abs(targetAngle - getAngle()) <= Turret.SHOOT_TOLERANCE_DEG;
+        return Math.abs(goalAngle - getAngle()) <= Turret.SHOOT_TOLERANCE_DEG;
+    }
+
+    /**
+     * Null when fine, otherwise why the turret can't run
+     */
+    public String getFault() {
+        if (!Turret.ENABLED) return null;
+        if (turretMotor == null || yawEncoder == null) return "missing from config";
+        return null;
     }
 
     public double getAngle() {
         if (yawEncoder == null) return Turret.FORWARD_ANGLE_DEG;
-        return yawEncoder.getVoltage() * (Turret.ENCODER_RANGE_DEG / Turret.ENCODER_MAX_VOLTS);
+        // 0 at the clockwise stop, ENCODER_RANGE_DEG at the counterclockwise stop
+        return (yawEncoder.getVoltage() - Turret.CW_STOP_VOLTS)
+                / (Turret.CCW_STOP_VOLTS - Turret.CW_STOP_VOLTS) * Turret.ENCODER_RANGE_DEG;
     }
 
     public double getTargetAngle() {
-        return targetAngle;
+        return goalAngle;
     }
 
     public void telemetrize(Telemetry telemetry) {
-        if (yawEncoder != null) telemetry.addData("Encoder voltage", yawEncoder.getVoltage());
+        if (yawEncoder != null) telemetry.addData("Turret encoder (V)", "%.3f", yawEncoder.getVoltage());
         telemetry.addData("Turret angle (deg)", "%.1f", getAngle());
-        telemetry.addData("Turret target (deg)", "%.1f", targetAngle);
-        telemetry.addData("Turret at target", isAtTarget());
-        telemetry.addData("Turret unwinding", unwinding);
+        telemetry.addData("Turret goal / setpoint (deg)", "%.1f / %.1f", goalAngle, setpoint);
+        telemetry.addData("Turret power", "%.2f%s", power, settled ? "  (settled)" : "");
+        telemetry.addData("Turret speed (deg/s)", "plan %.0f, motor %.0f, analog %.0f%s", setpointVel,
+                motorVelocity, analogVelocity,
+                !Turret.D_FROM_MOTOR_ENCODER ? "  (D uses analog)"
+                        : motorEncoderSeen ? "  (D uses motor)" : "  (motor encoder not seen yet, D uses analog)");
+        telemetry.addData("Turret following tag", knowsWhereTagIs());
+        if (!Turret.ENABLED) telemetry.addData("Turret", "DISABLED in RobotConstants");
         if (getFault() != null) telemetry.addData("TURRET OFF", getFault());
     }
 }

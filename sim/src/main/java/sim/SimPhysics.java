@@ -179,7 +179,7 @@ public final class SimPhysics {
     // ---- sensors ----
 
     double turretEncoderVolts() {
-        return turretDeg / Turret.ENCODER_RANGE_DEG * Turret.ENCODER_MAX_VOLTS;
+        return Turret.CW_STOP_VOLTS + turretDeg / Turret.ENCODER_RANGE_DEG * (Turret.CCW_STOP_VOLTS - Turret.CW_STOP_VOLTS);
     }
 
     void placeRobot(double newX, double newY, double newHeading) {

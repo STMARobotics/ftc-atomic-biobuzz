@@ -54,11 +54,12 @@ public class ShooterSubsystem extends SubsystemBase {
 
         // we only need the encoder for reading, the power is ours
         if (flywheelMotor != null) {
-            flywheelMotor.setDirection(DcMotorSimple.Direction.REVERSE);
+            flywheelMotor.setDirection(DcMotorSimple.Direction.FORWARD);
             flywheelMotor.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
             flywheelMotor.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.FLOAT);
         }
         if (flywheelMotor2 != null) {
+            flywheelMotor2.setDirection(DcMotor.Direction.REVERSE);
             flywheelMotor2.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
             flywheelMotor2.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.FLOAT);
         }

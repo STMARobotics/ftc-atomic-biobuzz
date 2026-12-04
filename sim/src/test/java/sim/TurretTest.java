@@ -83,6 +83,38 @@ class TurretTest extends SimTest {
         }
     }
 
+    // spinning the robot one way runs the turret into a stop. It has to swing around to the other stop to keep
+    // the tag, otherwise it sits at the stop looking away for good
+    @Test
+    void turretWrapsAroundWhenTheRobotSpins() throws Exception {
+        try (SimHarness sim = new SimHarness()) {
+            sim.physics.placeRobot(59, 22, Math.PI / 2 + 0.3);
+            sim.init("ChunkMode").start();
+            SimHarness.sleep(1500);
+            double[] range = {sim.physics.turretDeg, sim.physics.turretDeg};
+            int samples = 0, seen = 0, swings = 0;
+            double last = sim.physics.turretDeg;
+            sim.hold("rx", 0.3);
+            for (int i = 0; i < 300; i++) {
+                SimHarness.sleep(50);
+                double now = sim.physics.turretDeg;
+                range[0] = Math.min(range[0], now);
+                range[1] = Math.max(range[1], now);
+                if (Math.abs(now - last) > 10) swings++; // way faster than the robot turns, it's swinging around
+                last = now;
+                if (i >= 100) { // after the first swing has had time to happen
+                    samples++;
+                    if ("true".equals(sim.telemetry("Limelight has target"))) seen++;
+                }
+            }
+            sim.release("rx");
+            System.out.printf("WRAP turret went from %.0f to %.0f deg, swinging loops %d, tag seen %d of %d%n",
+                    range[0], range[1], swings, seen, samples);
+            assertTrue(range[0] < 40 && range[1] > 280, "it should have used both ends");
+            assertTrue(seen > samples / 3, "it should keep finding the tag while spinning, saw it " + seen + " of " + samples);
+        }
+    }
+
     // and it still has to catch a real one: a turret that can't move
     @Test
     void aJammedTurretStillShutsOff() throws Exception {

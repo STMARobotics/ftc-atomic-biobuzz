@@ -16,12 +16,14 @@ import org.firstinspires.ftc.teamcode.Commands.ShootCommand;
 import org.firstinspires.ftc.teamcode.RobotConstants.Drive;
 import org.firstinspires.ftc.teamcode.RobotConstants.Flower;
 import org.firstinspires.ftc.teamcode.RobotConstants.Shooter;
+import org.firstinspires.ftc.teamcode.RobotConstants.Turret;
 import org.firstinspires.ftc.teamcode.util.Alliance;
 import org.firstinspires.ftc.teamcode.util.PoseStorage;
 import org.firstinspires.ftc.teamcode.util.ShotLookupTable;
-import org.firstinspires.ftc.teamcode.util.ShotSolver;
 
 import java.util.List;
+import java.util.function.DoubleConsumer;
+import java.util.function.DoubleSupplier;
 
 /**
  * Controls (gamepad 1):
@@ -36,10 +38,13 @@ import java.util.List;
  *   dpad right/left nectar hood +/- 0.02
  *   start           reset field centric
  *
- * The turret tracks our AprilTags by itself, leading the shot while driving (AimCommand, ShotSolver),
- * and the flywheel and hoods follow the shot table. Dpad nudges are on top of the table.
- * If it can't see a tag it looks for one on its own (see AimCommand).
- * During INIT: B picks red, X picks blue, so it only tracks our Hive. It remembers, and auto picks it too.
+ * Gamepad 2 tunes the turret live, see configureTurretTuning().
+ *
+ * The turret points at the middle of our 4 tags (AimCommand, LimelightSubsystem), and the flywheel and
+ * hoods follow the shot table at the camera's distance (fixed shot with no tag). Dpad nudges are on
+ * top of the table.
+ * During INIT: B picks red, X picks blue. That picks the Limelight pipeline (blue 0, red 1), and field
+ * centric uses it too. It remembers, and auto picks it too.
  *
  * Rumble: one short buzz when the gate opens (shooting), three blips when it thinks it's empty.
  * If auto ran just before, the robot keeps auto's pose and field centric is already set up.
@@ -53,6 +58,7 @@ public class ChunkMode extends RobotOpMode {
     private static final double AUTO_POSE_MAX_AGE_SEC = 120;
 
     private GamepadEx gamepad;
+    private GamepadEx tuner; // gamepad 2, turret tuning
 
     private boolean gateOverride = false;
     // without a camera auto aim would block the gate forever
@@ -62,8 +68,6 @@ public class ChunkMode extends RobotOpMode {
     private double pollenTrim = 0;
     private double nectarTrim = 0;
 
-    private final ShotSolver solver = new ShotSolver(Shooter.SHOT_TABLE);
-    private AimCommand aimCommand;
     private ShootCommand shootCommand;
     private Command intakeCommand;
     private Command outtakeCommand;
@@ -81,8 +85,9 @@ public class ChunkMode extends RobotOpMode {
     @Override
     protected void setup() {
         gamepad = new GamepadEx(gamepad1);
+        tuner = new GamepadEx(gamepad2);
         autoAimEnabled = robot.limelight.isPresent(); // no camera, no waiting on one
-        robot.limelight.setAlliance(PoseStorage.pickedAlliance());
+        robot.limelight.setAlliance(PoseStorage.pickedAlliance()); // blue = pipeline 0, red = pipeline 1
 
         // field centric: with a known alliance "forward" is away from our drivers, otherwise it's
         // whichever way the robot faces at init (START on the gamepad re-zeroes it either way)
@@ -99,9 +104,7 @@ public class ChunkMode extends RobotOpMode {
                 this::headingBiasAllowed
         ));
 
-        aimCommand = new AimCommand(robot.turret, robot.limelight, solver, robot.drive::heading,
-                () -> autoAimEnabled, () -> !robot.gate.isOpen());
-        robot.turret.setDefaultCommand(aimCommand);
+        robot.turret.setDefaultCommand(new AimCommand(robot.turret, robot.limelight, () -> autoAimEnabled));
 
         // gate: closed unless the override is on, ShootCommand takes it over while shooting
         robot.gate.setDefaultCommand(new RunCommand(() -> {
@@ -121,17 +124,15 @@ public class ChunkMode extends RobotOpMode {
         // Telemetry + driver feedback, every loop
         schedule(new RunCommand(() -> {
             rumbleOnShooterChanges();
-            robot.limelight.setAlliance(PoseStorage.pickedAlliance());
             List<String> faults = robot.faults();
             telemetry.addData("STATUS", faults.isEmpty() ? "OK" : faults.toString());
             telemetry.addData("Shooter", shootCommand.getStatus());
             telemetry.addData("Loop (ms)", "%.1f%s", loopMs, loopMs > 40 ? "  SLOW" : "");
             telemetry.addData("Gate override", gateOverride);
             telemetry.addData("Auto aim", autoAimEnabled);
-            telemetry.addData("Shot distance (in)", "%.1f", shotDistance());
-            ShotSolver.Aim aim = aimCommand.getAim();
-            telemetry.addData("Robot speed (in/s)", "%.0f", aim != null ? aim.speedInPerSec : 0);
-            telemetry.addData("Turret searching", aimCommand.isSearching());
+            telemetry.addData("Turret tune (gp2)", tuneLine());
+            telemetry.addData("Shot distance (in)", "%.1f%s", shotDistance(),
+                    robot.limelight.hasTarget() ? "" : "  (no tag, fixed shot)");
             robot.telemetrize(telemetry);
             telemetry.update();
         }));
@@ -148,7 +149,7 @@ public class ChunkMode extends RobotOpMode {
         if (gamepad1.x) PoseStorage.pickAlliance(Alliance.BLUE);
         Alliance picked = PoseStorage.pickedAlliance();
         robot.limelight.setAlliance(picked);
-        telemetry.addLine("Alliance: " + (picked != null ? picked : "NOT PICKED, tracks any Hive") + " (B red, X blue)");
+        telemetry.addLine("Alliance: " + (picked != null ? picked : "NOT PICKED, using blue pipeline") + " (B red, X blue)");
     }
 
     private void rumbleOnShooterChanges() {
@@ -212,6 +213,78 @@ public class ChunkMode extends RobotOpMode {
         // reset field centric
         gamepad.getGamepadButton(GamepadKeys.Button.START)
                 .whenPressed(robot.drive::resetFieldCentric);
+
+        configureTurretTuning();
+    }
+
+    /**
+     * One turret number gamepad 2 can change: its name, how much one press moves it, and how to get/set it
+     */
+    private static final class TuneValue {
+        final String name;
+        final double step;
+        final DoubleSupplier get;
+        final DoubleConsumer set;
+
+        TuneValue(String name, double step, DoubleSupplier get, DoubleConsumer set) {
+            this.name = name;
+            this.step = step;
+            this.get = get;
+            this.set = set;
+        }
+    }
+
+    private final TuneValue[] tuneValues = {
+            new TuneValue("kV", 0.0001, () -> Turret.kV, v -> Turret.kV = v),
+            new TuneValue("kP", 0.005, () -> Turret.kP, v -> Turret.kP = v),
+            new TuneValue("kD", 0.0002, () -> Turret.kD, v -> Turret.kD = v),
+            new TuneValue("kS", 0.01, () -> Turret.kS, v -> Turret.kS = v),
+            new TuneValue("MAX_VEL", 20, () -> Turret.MAX_VEL, v -> Turret.MAX_VEL = v),
+            new TuneValue("MAX_ACCEL", 100, () -> Turret.MAX_ACCEL, v -> Turret.MAX_ACCEL = v),
+            new TuneValue("RESTART_DEG", 0.5, () -> Turret.RESTART_DEG,
+                    v -> Turret.RESTART_DEG = Math.max(Turret.TOLERANCE_DEG, v)),
+    };
+    private int tuneSelected = 0;
+
+    /**
+     * Gamepad 2 tunes the turret live. Numbers only last until the OpMode stops, so copy them from
+     * telemetry ("Turret tune") into RobotConstants.Turret when it looks good.
+     *   dpad left/right  pick which number (the one in [brackets])
+     *   dpad up/down     change it
+     *   X                auto aim on/off (turn it off to test steps without the camera)
+     *   bumpers          step the goal 45 deg left / right (watch it settle)
+     */
+    private void configureTurretTuning() {
+        tuner.getGamepadButton(GamepadKeys.Button.DPAD_RIGHT)
+                .whenPressed(() -> tuneSelected = (tuneSelected + 1) % tuneValues.length);
+        tuner.getGamepadButton(GamepadKeys.Button.DPAD_LEFT)
+                .whenPressed(() -> tuneSelected = (tuneSelected - 1 + tuneValues.length) % tuneValues.length);
+        tuner.getGamepadButton(GamepadKeys.Button.DPAD_UP).whenPressed(() -> nudgeTuneValue(1));
+        tuner.getGamepadButton(GamepadKeys.Button.DPAD_DOWN).whenPressed(() -> nudgeTuneValue(-1));
+        tuner.getGamepadButton(GamepadKeys.Button.X)
+                .whenPressed(() -> autoAimEnabled = !autoAimEnabled);
+        // seen from above, left is counterclockwise = a bigger angle
+        tuner.getGamepadButton(GamepadKeys.Button.LEFT_BUMPER)
+                .whenPressed(() -> robot.turret.aimAtAngle(robot.turret.getTargetAngle() + 45));
+        tuner.getGamepadButton(GamepadKeys.Button.RIGHT_BUMPER)
+                .whenPressed(() -> robot.turret.aimAtAngle(robot.turret.getTargetAngle() - 45));
+    }
+
+    private void nudgeTuneValue(int direction) {
+        TuneValue t = tuneValues[tuneSelected];
+        double v = t.get.getAsDouble() + direction * t.step;
+        v = Math.round(v / t.step) * t.step; // no 0.30000000004s
+        t.set.accept(Math.max(0, v));
+    }
+
+    private String tuneLine() {
+        StringBuilder line = new StringBuilder();
+        for (int i = 0; i < tuneValues.length; i++) {
+            TuneValue t = tuneValues[i];
+            String value = String.format(t.step < 0.001 ? "%.4f" : t.step < 0.1 ? "%.3f" : "%.1f", t.get.getAsDouble());
+            line.append(i == tuneSelected ? "[" + t.name + " " + value + "]" : t.name + " " + value).append("  ");
+        }
+        return line.toString();
     }
 
     /**
@@ -243,9 +316,9 @@ public class ChunkMode extends RobotOpMode {
         return Shooter.SHOT_TABLE.get(shotDistance()).rpm;
     }
 
-    // from the aim (it allows for driving), otherwise the fixed shot
+    // from the camera when it sees a tag, otherwise the fixed shot
     private double shotDistance() {
-        ShotSolver.Aim aim = aimCommand.getAim();
-        return aim != null ? aim.distanceIn : Shooter.FIXED_DISTANCE_IN;
+        double distance = robot.limelight.getDistance();
+        return Double.isNaN(distance) ? Shooter.FIXED_DISTANCE_IN : distance;
     }
 }
