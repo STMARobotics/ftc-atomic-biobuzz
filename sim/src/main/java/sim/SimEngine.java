@@ -263,6 +263,9 @@ public final class SimEngine {
         j.field("flywheelRpm", p.flywheelRpm);
         j.field("intakeRpm", p.intakeRpm);
         j.field("turretDeg", p.turretDeg);
+        // so the page draws the turret the way the robot code counts it (robot.json's numbers are only a fallback)
+        j.field("turretForwardDeg", org.firstinspires.ftc.teamcode.RobotConstants.Turret.FORWARD_ANGLE_DEG);
+        j.field("turretClockwisePositive", org.firstinspires.ftc.teamcode.RobotConstants.Turret.ENCODER_CLOCKWISE_POSITIVE);
         j.field("balls", p.balls);
         j.field("shots", p.shotsLaunched);
         j.field("jammed", p.jammed);

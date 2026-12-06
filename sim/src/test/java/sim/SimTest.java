@@ -25,6 +25,7 @@ abstract class SimTest {
     @BeforeEach
     void clearStatics() {
         PoseStorage.clear();
+        SimLimelight.clean(); // tests that want a messy camera set it up themselves
     }
 
     static final double RED_TAG_X = 59.26, RED_TAG_Y = 59.11;

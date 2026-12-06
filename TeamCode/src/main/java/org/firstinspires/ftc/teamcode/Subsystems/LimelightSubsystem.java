@@ -7,24 +7,36 @@ import com.qualcomm.robotcore.hardware.HardwareMap;
 import com.seattlesolvers.solverslib.command.SubsystemBase;
 
 import org.firstinspires.ftc.robotcore.external.Telemetry;
+import org.firstinspires.ftc.robotcore.external.navigation.DistanceUnit;
+import org.firstinspires.ftc.robotcore.external.navigation.Pose3D;
+import org.firstinspires.ftc.robotcore.external.navigation.Position;
 import org.firstinspires.ftc.teamcode.RobotConstants.HardwareNames;
 import org.firstinspires.ftc.teamcode.RobotConstants.Limelight;
+import org.firstinspires.ftc.teamcode.RobotConstants.Shooter;
 import org.firstinspires.ftc.teamcode.util.Alliance;
 import org.firstinspires.ftc.teamcode.util.Devices;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 
 /**
- * Each alliance has its own pipeline (set up in the Limelight web page to only see that alliance's tags):
- * blue is Limelight.BLUE_PIPELINE, red is Limelight.RED_PIPELINE.
- * The goal has 4 tags in a rectangle. We aim at the middle of that rectangle: halfway between the
- * leftmost and rightmost tag, and halfway between the highest and lowest. tx / ty is how far that
- * middle is from the crosshair.
+ * The Limelight, aiming at the middle of a row of tags.
+ *
+ * BIOBUZZ tags come in rows of 4 under each Cell, 3.25 in tags at -6.5, -2.75, 2.75 and 6.5 in along the row
+ * (FTC SDK AprilTagGameDatabase.getBioBuzzTagLibrary). Row IDs: 30-33, 34-37, 38-41, 42-45. The Cell opening is
+ * straight up and out from the middle of the row, so aiming the turret at the row's middle aims at the Cell.
+ *
+ * The Limelight gives each tag's 3D position (turn full 3D on in both pipelines). Since we know where each tag
+ * sits in its row, any one tag in view is enough to find the middle: no averaging of whatever happens to be
+ * visible, so tags dropping in and out don't move the aim.
+ *
+ * Each alliance has its own pipeline: blue Limelight.BLUE_PIPELINE, red Limelight.RED_PIPELINE.
  */
 public class LimelightSubsystem extends SubsystemBase {
+
+    // where each tag sits along its row, inches from the middle, by (ID - 30) % 4
+    private static final double[] ROW_OFFSET_IN = {-6.5, -2.75, 2.75, 6.5};
+    private static final int FIRST_ID = 30, LAST_ID = 45;
 
     private final Limelight3A limelight; // null when turned off or missing from the config
     private LLResult result;
@@ -33,18 +45,19 @@ public class LimelightSubsystem extends SubsystemBase {
     private Alliance alliance = null;
     private int pipeline = Limelight.BLUE_PIPELINE;
 
-    // middle of the tags' rectangle, degrees from the crosshair
-    private boolean tagsInView = false;
-    private int tagCount = 0;
+    // the aim, worked out each frame
+    private boolean hasTarget = false;
+    private int row = -1; // first ID of the row we're aiming at, -1 for none
+    private int tagsUsed = 0;
     private double centerTx = 0, centerTy = 0;
+    private double distance = Double.NaN;
     private String centerFrom = "";
+    // +1 or -1: whether higher IDs in a row are to the camera's right. Found from any two tags far enough apart
+    private double rowSign = 1;
 
-    // where each tag sits relative to the rectangle's middle, learned whenever all of them are in view.
-    // In "tag sizes" (offset in degrees / the tag's size in the image) so it holds at any distance.
-    // tag id -> {x, y}
-    private final Map<Integer, double[]> tagOffsets = new HashMap<>();
-    // how much of each full sighting goes into the learned layout, smooths out noise
-    private static final double LEARN_RATE = 0.2;
+    // the distance the shot table is looked up with: smoothed, and held for a moment when the tag drops out
+    private double shotDistance = Double.NaN;
+    private long shotDistanceAtNanos = 0;
 
     public LimelightSubsystem(HardwareMap hardwareMap) {
         limelight = Limelight.ENABLED
@@ -64,86 +77,168 @@ public class LimelightSubsystem extends SubsystemBase {
         newFrame = timestamp != lastTimestamp;
         lastTimestamp = timestamp;
         findCenter();
+
+        double d = getDistance();
+        if (newFrame && !Double.isNaN(d)) {
+            shotDistance = Double.isNaN(shotDistance) ? d : shotDistance + (d - shotDistance) * Shooter.DISTANCE_SMOOTHING;
+            shotDistanceAtNanos = System.nanoTime();
+        }
     }
 
     /**
-     * Middle of the tags' rectangle.
-     *   All 4 in view: the middle of them, and we learn where each tag sits relative to that middle.
-     *   Only some: each tag we've learned says where the middle is from where it is, we average those.
-     *     That way losing a tag doesn't move the middle (the old way it jumped every time one dropped out)
-     *   Only some and none learned yet: the middle of the ones we see, rough but it turns the right way
+     * What to look the shot table up with, inches: the camera's distance, smoothed, and held for
+     * Shooter.DISTANCE_HOLD_SEC after the tag drops out. Then Shooter.FIXED_DISTANCE_IN.
+     * ShotTuner prints its table lines with this same number, so tuned points land where they're used
      */
-    private void findCenter() {
-        tagsInView = false;
-        tagCount = 0;
-        if (result == null || !result.isValid() || result.getFiducialResults() == null) return;
-        List<LLResultTypes.FiducialResult> tags = result.getFiducialResults();
-        tagCount = tags.size();
-        if (tagCount == 0) return;
+    public double getShotDistance() {
+        boolean fresh = !Double.isNaN(shotDistance)
+                && (System.nanoTime() - shotDistanceAtNanos) / 1e9 <= Shooter.DISTANCE_HOLD_SEC;
+        return fresh ? shotDistance : Shooter.FIXED_DISTANCE_IN;
+    }
 
-        int n = tagCount;
-        int[] id = new int[n];
-        double[] tx = new double[n], ty = new double[n], size = new double[n];
-        double minTx = Double.POSITIVE_INFINITY, maxTx = Double.NEGATIVE_INFINITY;
-        double minTy = Double.POSITIVE_INFINITY, maxTy = Double.NEGATIVE_INFINITY;
+    /**
+     * Whether getShotDistance() is from the camera (true) or the fixed fallback (false)
+     */
+    public boolean isShotDistanceFromCamera() {
+        return !Double.isNaN(shotDistance)
+                && (System.nanoTime() - shotDistanceAtNanos) / 1e9 <= Shooter.DISTANCE_HOLD_SEC;
+    }
+
+    private void findCenter() {
+        hasTarget = false;
+        tagsUsed = 0;
+        distance = Double.NaN;
+        if (result == null || !result.isValid() || result.getFiducialResults() == null) return;
+
+        // our tags, then the row. The first row in the list wins once 2 of its tags are in view. Otherwise stay on
+        // the one we had while it's in view, so a single tag flickering can't flip the aim back and forth
+        List<LLResultTypes.FiducialResult> ours = new ArrayList<>();
+        for (LLResultTypes.FiducialResult tag : result.getFiducialResults()) {
+            if (preference(tag.getFiducialId()) >= 0) ours.add(tag);
+        }
+        if (ours.isEmpty()) return;
+        int best = -1;
+        for (LLResultTypes.FiducialResult tag : ours) {
+            int id = tag.getFiducialId();
+            if (best < 0 || preference(id) < preference(best)) best = id;
+        }
+        int bestCount = 0, currentCount = 0;
+        for (LLResultTypes.FiducialResult tag : ours) {
+            if (rowOf(tag.getFiducialId()) == rowOf(best)) bestCount++;
+            if (rowOf(tag.getFiducialId()) == row) currentCount++;
+        }
+        if (currentCount == 0 || (row != rowOf(best) && bestCount >= 2)) row = rowOf(best);
+
+        List<LLResultTypes.FiducialResult> tags = new ArrayList<>();
+        for (LLResultTypes.FiducialResult tag : ours) if (rowOf(tag.getFiducialId()) == row) tags.add(tag);
+        int n = tags.size();
+        tagsUsed = n;
+
+        // 3D positions in inches: x right of the camera, ahead along the floor (the camera's tilt taken out).
+        // Limelight camera space is x right, y down, z out of the lens
+        double tilt = Math.toRadians(Limelight.CAMERA_ANGLE_DEG);
+        double[] x = new double[n], ahead = new double[n], off = new double[n];
+        double tySum = 0, txSum = 0;
+        boolean has3d = true;
         for (int i = 0; i < n; i++) {
             LLResultTypes.FiducialResult tag = tags.get(i);
-            id[i] = tag.getFiducialId();
-            tx[i] = tag.getTargetXDegrees();
-            ty[i] = tag.getTargetYDegrees();
-            // area is % of the image, its square root goes with how big the tag looks
-            size[i] = Math.sqrt(Math.max(tag.getTargetArea(), 1e-6));
-            minTx = Math.min(minTx, tx[i]);
-            maxTx = Math.max(maxTx, tx[i]);
-            minTy = Math.min(minTy, ty[i]);
-            maxTy = Math.max(maxTy, ty[i]);
+            off[i] = ROW_OFFSET_IN[(tag.getFiducialId() - FIRST_ID) % 4];
+            tySum += tag.getTargetYDegrees();
+            txSum += tag.getTargetXDegrees();
+            Pose3D pose = tag.getTargetPoseCameraSpace();
+            Position p = pose == null ? null : pose.getPosition().toUnit(DistanceUnit.INCH);
+            if (p == null || Math.abs(p.x) + Math.abs(p.y) + Math.abs(p.z) < 1e-6) {
+                has3d = false; // all zeros: the pipeline isn't doing 3D
+                continue;
+            }
+            x[i] = p.x;
+            ahead[i] = p.z * Math.cos(tilt) + p.y * Math.sin(tilt);
+        }
+        centerTy = tySum / n;
+        hasTarget = true;
+
+        if (!has3d) {
+            centerTx = txSum / n;
+            centerFrom = "NO 3D (turn on full 3D in the pipeline), middle of what's in view";
+            return;
         }
 
-        if (n == Limelight.TAGS_IN_RECTANGLE) {
-            centerTx = (minTx + maxTx) / 2;
-            centerTy = (minTy + maxTy) / 2;
-            centerFrom = "all tags";
-            for (int i = 0; i < n; i++) {
-                double offX = (tx[i] - centerTx) / size[i];
-                double offY = (ty[i] - centerTy) / size[i];
-                double[] learned = tagOffsets.get(id[i]);
-                if (learned == null) {
-                    tagOffsets.put(id[i], new double[]{offX, offY});
-                } else {
-                    learned[0] += (offX - learned[0]) * LEARN_RATE;
-                    learned[1] += (offY - learned[1]) * LEARN_RATE;
+        // which way the row runs, as a unit vector (x, ahead). Exact from the two tags furthest apart
+        int a = -1, b = -1;
+        for (int i = 0; i < n; i++) {
+            for (int j = 0; j < n; j++) {
+                if (off[j] - off[i] > 4 && (a < 0 || off[j] - off[i] > off[b] - off[a])) {
+                    a = i;
+                    b = j;
                 }
             }
-        } else {
-            double sumX = 0, sumY = 0;
-            int known = 0;
-            for (int i = 0; i < n; i++) {
-                double[] learned = tagOffsets.get(id[i]);
-                if (learned == null) continue;
-                sumX += tx[i] - learned[0] * size[i];
-                sumY += ty[i] - learned[1] * size[i];
-                known++;
-            }
-            if (known > 0) {
-                centerTx = sumX / known;
-                centerTy = sumY / known;
-                centerFrom = "estimated from " + known + " learned tag" + (known == 1 ? "" : "s");
-            } else {
-                centerTx = (minTx + maxTx) / 2;
-                centerTy = (minTy + maxTy) / 2;
-                centerFrom = "rough, hasn't seen all " + Limelight.TAGS_IN_RECTANGLE + " yet";
-            }
         }
-        tagsInView = true;
+        double mx = 0, mf = 0;
+        for (int i = 0; i < n; i++) {
+            mx += x[i] / n;
+            mf += ahead[i] / n;
+        }
+        // square on to where we're looking, pointing right
+        double faceLen = Math.hypot(mx, mf);
+        double faceX = mf / faceLen, faceF = -mx / faceLen;
+        double ex, ef;
+        if (a >= 0) {
+            ex = (x[b] - x[a]) / (off[b] - off[a]);
+            ef = (ahead[b] - ahead[a]) / (off[b] - off[a]);
+            double len = Math.hypot(ex, ef);
+            ex /= len;
+            ef /= len;
+            rowSign = ex * faceX + ef * faceF >= 0 ? 1 : -1; // remember which way the IDs run
+            centerFrom = "3D from " + n + " tag" + (n == 1 ? "" : "s");
+        } else {
+            // tags too close together to tell how the row is angled: assume it's square on to us.
+            // About 1 deg off at 30 deg to the side
+            ex = faceX * rowSign;
+            ef = faceF * rowSign;
+            centerFrom = "3D from " + n + " tag" + (n == 1 ? "" : "s") + " (assuming square on)";
+        }
+
+        double cx = 0, cf = 0;
+        for (int i = 0; i < n; i++) {
+            cx += (x[i] - off[i] * ex) / n;
+            cf += (ahead[i] - off[i] * ef) / n;
+        }
+        centerTx = Math.toDegrees(Math.atan2(cx, cf));
+        distance = Math.hypot(cx, cf);
     }
 
     /**
-     * Picks that alliance's pipeline. Null leaves it on whatever it was (blue to start)
+     * Where this ID is in our alliance's list (lower = preferred), -1 if it isn't one of ours.
+     * No alliance picked: either list, blue's first (the pipeline's on blue then anyway)
+     */
+    private int preference(int id) {
+        if (id < FIRST_ID || id > LAST_ID) return -1;
+        if (alliance == null) {
+            int blue = indexIn(Limelight.BLUE_TARGET_IDS, id);
+            if (blue >= 0) return blue;
+            int red = indexIn(Limelight.RED_TARGET_IDS, id);
+            return red < 0 ? -1 : Limelight.BLUE_TARGET_IDS.length + red;
+        }
+        return indexIn(alliance == Alliance.RED ? Limelight.RED_TARGET_IDS : Limelight.BLUE_TARGET_IDS, id);
+    }
+
+    private static int indexIn(int[] ids, int id) {
+        for (int i = 0; i < ids.length; i++) if (ids[i] == id) return i;
+        return -1;
+    }
+
+    private static int rowOf(int id) {
+        return FIRST_ID + (id - FIRST_ID) / 4 * 4;
+    }
+
+    /**
+     * Picks that alliance's pipeline and tags. Null leaves it on whatever it was (blue to start)
      */
     public void setAlliance(Alliance alliance) {
         if (alliance == null || alliance == this.alliance) return;
         this.alliance = alliance;
         pipeline = alliance == Alliance.RED ? Limelight.RED_PIPELINE : Limelight.BLUE_PIPELINE;
+        row = -1;
         if (limelight != null) limelight.pipelineSwitch(pipeline);
     }
 
@@ -177,13 +272,11 @@ public class LimelightSubsystem extends SubsystemBase {
     }
 
     public boolean hasTarget() {
-        return tagsInView
-                && result != null
-                && result.getStaleness() <= Limelight.MAX_STALENESS_MS;
+        return hasTarget && result != null && result.getStaleness() <= Limelight.MAX_STALENESS_MS;
     }
 
     /**
-     * Degrees to the target, positive is right. 0 if there's no target
+     * Degrees to the middle of the row, positive is right. 0 if there's no target
      */
     public double getXOffset() {
         return hasTarget() ? centerTx : 0.0;
@@ -194,19 +287,11 @@ public class LimelightSubsystem extends SubsystemBase {
     }
 
     /**
-     * Distance to the goal in inches from the center's ty, or NaN if there's no target.
-     * TAG_HEIGHT_IN has to be the height of the rectangle's middle for this to be right
+     * Camera to the middle of the row in inches along the floor, NaN with no target or no 3D
      */
     public double getDistance() {
-        if (!hasTarget()) return Double.NaN;
-        double tangent = Math.tan(Math.toRadians(Limelight.CAMERA_ANGLE_DEG + centerTy));
-        if (tangent <= 0) return Double.NaN;
-        return Math.min((Limelight.TAG_HEIGHT_IN - Limelight.CAMERA_HEIGHT_IN) / tangent,
-                Limelight.MAX_TARGET_DISTANCE_IN);
-    }
-
-    public double getArea() {
-        return hasTarget() ? result.getTa() : 0.0;
+        if (!hasTarget() || Double.isNaN(distance)) return Double.NaN;
+        return Math.min(distance, Limelight.MAX_TARGET_DISTANCE_IN);
     }
 
     public void stop() {
@@ -223,12 +308,13 @@ public class LimelightSubsystem extends SubsystemBase {
                 alliance != null ? alliance : "no alliance picked, blue",
                 result != null && result.getPipelineIndex() != pipeline ? "  camera says " + result.getPipelineIndex() : "");
         telemetry.addData("Limelight has target", hasTarget());
-        telemetry.addData("Tags seen", "%d %s", tagCount, tagIds());
+        telemetry.addData("Tags seen", "%s, aiming at row %s with %d", tagIds(),
+                row < 0 ? "none" : row + "-" + (row + 3), tagsUsed);
         if (hasTarget()) telemetry.addData("Tag center", centerFrom);
-        telemetry.addData("Tags learned", tagOffsets.size());
         telemetry.addData("Limelight tx (deg)", "%.2f", getXOffset());
         telemetry.addData("Limelight ty (deg)", "%.2f", getYOffset());
-        telemetry.addData("Tag distance (in)", "%.1f", getDistance());
+        telemetry.addData("Tag distance (in)", "%.1f this frame, shot uses %.1f%s", getDistance(), getShotDistance(),
+                isShotDistanceFromCamera() ? "" : " (fixed, no tag)");
     }
 
     private List<Integer> tagIds() {

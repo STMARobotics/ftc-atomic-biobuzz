@@ -20,10 +20,13 @@ import java.util.function.DoubleSupplier;
  *   no flywheel encoder: full power, opens after BLIND_SPINUP_MS
  *   jam (feeding but no shot for JAM_TIMEOUT_MS): backs the balls out for UNJAM_MS, MAX_UNJAMS tries
  *   no aim (no tag, camera trouble): shoots wherever it's pointing after AIM_WAIT_MS
+ *
+ * And so it doesn't throw short shots: if the flywheel drops GATE_CLOSE_BELOW_RPM under where it opened (low
+ * battery, a pile of balls back to back) the gate closes until it's back up to speed.
  */
 public class ShootCommand extends CommandBase {
 
-    public enum Status { IDLE, SPINNING_UP, SHOOTING, SHOOTING_LOW_RPM, SHOOTING_NO_ENCODER, UNJAMMING, EMPTY }
+    public enum Status { IDLE, SPINNING_UP, SHOOTING, SHOOTING_LOW_RPM, SHOOTING_NO_ENCODER, RECOVERING, UNJAMMING, EMPTY }
 
     private final ShooterSubsystem shooter;
     private final ShooterGateSubsystem gate;
@@ -37,6 +40,8 @@ public class ShootCommand extends CommandBase {
     private int unjams;
     private int lastShots;
     private Status status = Status.IDLE;
+    private double openedAtRpm; // what "up to speed" meant when the gate opened
+    private int pauses; // how many times it closed the gate to let the flywheel recover
 
     /**
      * @param aimReady true when the turret is on target (or we're aiming by hand)
@@ -63,6 +68,7 @@ public class ShootCommand extends CommandBase {
         unjamUntilNanos = 0;
         unjams = 0;
         lastShots = 0;
+        pauses = 0;
         status = Status.SPINNING_UP;
     }
 
@@ -88,6 +94,15 @@ public class ShootCommand extends CommandBase {
             }
         }
 
+        // flywheel sagged too far (not a normal ball's dip): stop feeding until it's back up
+        if (gate.isOpen() && Shooter.GATE_CLOSE_BELOW_RPM > 0 && shooter.canMeasureRpm()
+                && now >= unjamUntilNanos
+                && shooter.getRPM() < openedAtRpm - Shooter.GATE_CLOSE_BELOW_RPM) {
+            gate.close();
+            pauses++;
+            status = Status.RECOVERING;
+        }
+
         if (gate.isOpen()) checkJam(now);
 
         boolean unjamming = now < unjamUntilNanos;
@@ -100,6 +115,15 @@ public class ShootCommand extends CommandBase {
         gate.open();
         lastProgressNanos = now;
         status = why;
+        // the low-rpm fallback opened below the target on purpose, so measure the sag from where it was
+        openedAtRpm = why == Status.SHOOTING_LOW_RPM ? shooter.getRPM() : shooter.getTargetRPM();
+    }
+
+    /**
+     * How many times it closed the gate this shot to let the flywheel recover
+     */
+    public int getPauses() {
+        return pauses;
     }
 
     private void checkJam(long now) {

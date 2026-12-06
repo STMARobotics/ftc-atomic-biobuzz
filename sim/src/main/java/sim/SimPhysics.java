@@ -438,6 +438,13 @@ public final class SimPhysics {
      * A tag has to be in view, in range and facing the camera. A cell tipped down toward you has its
      * bottom face turned away, which is how you can tell not to shoot there. Things in the way aren't checked.
      */
+    /**
+     * Which way the camera points on the field, degrees
+     */
+    double cameraAimDeg() {
+        return Math.toDegrees(heading + Math.toRadians(turretDeg - TURRET_START_DEG) * (Turret.ENCODER_CLOCKWISE_POSITIVE ? -1 : 1));
+    }
+
     java.util.List<double[]> limelightTags() {
         if (limelightHidden) return new java.util.ArrayList<>();
         double aim = heading + Math.toRadians(turretDeg - TURRET_START_DEG) * (Turret.ENCODER_CLOCKWISE_POSITIVE ? -1 : 1);
@@ -467,7 +474,14 @@ public final class SimPhysics {
             if (Math.abs(tx) > CAMERA_HALF_FOV_X || Math.abs(ty) > CAMERA_HALF_FOV_Y) continue;
 
             double area = 100 * (3.25 * 3.25 * facing) / (range * range);
-            seen.add(new double[]{tag[4] + n, tx, ty, area});
+            // where it is in the Limelight's 3D camera space (meters: x right, y down, z out of the lens)
+            double fx = Math.cos(aim), fy = Math.sin(aim); // camera's forward, flat
+            double rx = Math.sin(aim), ry = -Math.cos(aim); // camera's right
+            double ahead = toX * fx + toY * fy;
+            double csX = (toX * rx + toY * ry) / IN_PER_M;
+            double csZ = (ahead * Math.cos(tilt) + toZ * Math.sin(tilt)) / IN_PER_M;
+            double csY = (ahead * Math.sin(tilt) - toZ * Math.cos(tilt)) / IN_PER_M;
+            seen.add(new double[]{tag[4] + n, tx, ty, area, csX, csY, csZ});
         }
         seen.sort((a, b) -> Double.compare(b[3], a[3]));
         return seen;

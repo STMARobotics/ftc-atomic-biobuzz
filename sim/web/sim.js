@@ -295,7 +295,10 @@ function updateRobot(dt) {
       if (m) part.spin += (m.rpm * (d.scale ?? 1)) / 60 * 2 * Math.PI * dt * 0.08;
       angle = part.spin;
     } else if (d.type === 'turret') {
-      angle = ((d.angleAtForward ?? 0) + (state.turretDeg - (d.forwardDeg ?? 0)) * (d.clockwisePositive ? -1 : 1)) * DEG;
+      // forward angle and direction come from the robot code (RobotConstants.Turret) when the sim sends them
+      const forwardDeg = state.turretForwardDeg ?? d.forwardDeg ?? 0;
+      const clockwisePositive = state.turretClockwisePositive ?? d.clockwisePositive;
+      angle = ((d.angleAtForward ?? 0) + (state.turretDeg - forwardDeg) * (clockwisePositive ? -1 : 1)) * DEG;
     }
     if (angle !== null) part.group.quaternion.setFromAxisAngle(part.axis, angle);
   }

@@ -26,6 +26,7 @@ public class DriveCommand extends CommandBase {
 
     private double biasTargetDeg = Double.NaN;
     private long lastTurnNanos = 0;
+    private String biasStatus = "";
 
     public DriveCommand(DrivetrainSubsystem drivetrain,
                         DoubleSupplier forward,
@@ -63,10 +64,18 @@ public class DriveCommand extends CommandBase {
 
         long now = System.nanoTime();
         if (Math.abs(t) > 0.05) lastTurnNanos = now;
+        double stick = Math.hypot(f, s);
+        double sinceTurn = (now - lastTurnNanos) / 1e9;
         boolean bias = Drive.HEADING_BIAS
                 && biasAllowed.getAsBoolean()
-                && Math.hypot(f, s) >= Drive.BIAS_MIN_STICK
-                && (now - lastTurnNanos) / 1e9 >= Drive.BIAS_DELAY_SEC;
+                && stick >= Drive.BIAS_MIN_STICK
+                && sinceTurn >= Drive.BIAS_DELAY_SEC;
+        // why it is or isn't snapping, for telemetry
+        biasStatus = !Drive.HEADING_BIAS ? "off (HEADING_BIAS is false)"
+                : !biasAllowed.getAsBoolean() ? "off (intaking, shooting, B or flower)"
+                : sinceTurn < Drive.BIAS_DELAY_SEC ? String.format("off (turn stick at %.2f, has to be under 0.05)", t)
+                : stick < Drive.BIAS_MIN_STICK ? String.format("off (left stick %.2f, needs %.2f)", stick, Drive.BIAS_MIN_STICK)
+                : "SNAPPING";
         if (!bias) {
             biasTargetDeg = Double.NaN;
             drivetrain.drive(f, s, t, scale);
@@ -80,6 +89,13 @@ public class DriveCommand extends CommandBase {
         double power = Math.abs(off) <= Drive.BIAS_TOLERANCE_DEG ? 0
                 : Math.max(-Drive.BIAS_MAX_TURN, Math.min(Drive.BIAS_MAX_TURN, -off * Drive.BIAS_kP));
         drivetrain.driveWithTurnPower(f, s, power, scale);
+    }
+
+    /**
+     * Whether it's snapping to the nearest 90 right now, and if not, why not
+     */
+    public String getBiasStatus() {
+        return biasStatus;
     }
 
     @Override

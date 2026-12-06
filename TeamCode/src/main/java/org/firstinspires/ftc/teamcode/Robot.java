@@ -53,7 +53,7 @@ public class Robot {
 
         drive = new DrivetrainSubsystem(hardwareMap, startPose);
         limelight = new LimelightSubsystem(hardwareMap);
-        turret = new TurretSubsystem(hardwareMap, drive::heading);
+        turret = new TurretSubsystem(hardwareMap, drive::heading, () -> drive.pose().x(), () -> drive.pose().y());
         shooter = new ShooterSubsystem(hardwareMap, this::batteryVolts);
         gate = new ShooterGateSubsystem(hardwareMap);
         hood = new HoodSubsystem(hardwareMap);

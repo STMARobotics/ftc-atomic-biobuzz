@@ -19,7 +19,12 @@ import java.util.function.DoubleSupplier;
  * Two flywheel motors on one shaft. We do the velocity control ourselves off the first motor's
  * encoder and give both motors the exact same power so they never fight:
  *   power = (kS + kV * target) * (12V / battery) + kP * error
- * The feedforward gets it close and scales up as the battery drops, P cleans up the rest.
+ * The feedforward gets it close and scales up as the battery drops, P cleans up the rest. More than
+ * BOOST_BELOW_RPM low (spin up, a ball just went through) it's simply full power until it's back.
+ *
+ * Voltage compensation can only take power away on a full battery, it can't add power the motor doesn't have.
+ * The most it can reach is about (battery / 12V - kS) / kV rpm: keep the shot table's rpm well under that at a
+ * tired battery, or shots come out slow and different from what was tuned on a fresh one.
  *
  * It also counts shots: each ball pulls the rpm down and it recovers after.
  */
@@ -33,6 +38,7 @@ public class ShooterSubsystem extends SubsystemBase {
     private double rpm = 0;
     private double power = 0;
     private double writtenPower = Double.NaN;
+    private double volts = 12;
 
     // start from the constants, ShotTuner changes them live
     private double kS = Shooter.kS;
@@ -72,10 +78,12 @@ public class ShooterSubsystem extends SubsystemBase {
         if (targetRPM <= 0) {
             power = 0;
         } else {
-            double volts = batteryVolts.getAsDouble();
+            volts = batteryVolts.getAsDouble();
             double voltageScale = volts > 6 ? Battery.NOMINAL_VOLTS / volts : 1.0; // ignore junk readings
             double feedforward = (kS + kV * targetRPM) * voltageScale;
-            power = Range.clip(feedforward + kP * (targetRPM - rpm), 0, 1);
+            boolean boost = Shooter.BOOST_BELOW_RPM > 0 && canMeasureRpm()
+                    && rpm < targetRPM - Shooter.BOOST_BELOW_RPM;
+            power = boost ? 1 : Range.clip(feedforward + kP * (targetRPM - rpm), 0, 1);
         }
 
         if (power != writtenPower) {
@@ -176,9 +184,22 @@ public class ShooterSubsystem extends SubsystemBase {
         return targetRPM;
     }
 
+    /**
+     * About the fastest the flywheel can go on the battery right now (where the feedforward hits full power)
+     */
+    public double maxReachableRPM() {
+        if (kV <= 0 || volts <= 6) return Double.NaN;
+        return (volts / Battery.NOMINAL_VOLTS - kS) / kV;
+    }
+
     public void telemetrize(Telemetry telemetry) {
         telemetry.addData("Flywheel RPM", "%.0f / %.0f", rpm, targetRPM);
-        telemetry.addData("Flywheel power", "%.2f", power);
+        telemetry.addData("Flywheel power", "%.2f%s", power, power >= 1 ? "  (FULL)" : "");
+        double max = maxReachableRPM();
+        if (!Double.isNaN(max)) {
+            telemetry.addData("Flywheel can reach", "about %.0f rpm at %.1f V%s", max, volts,
+                    targetRPM > 0.95 * max ? "  TARGET TOO HIGH for this battery" : "");
+        }
         telemetry.addData("Flywheel ready", isReady());
         telemetry.addData("Shots fired", shotsFired);
     }

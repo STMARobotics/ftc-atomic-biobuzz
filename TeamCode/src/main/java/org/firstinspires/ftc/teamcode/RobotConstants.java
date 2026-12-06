@@ -52,19 +52,18 @@ public final class RobotConstants {
         // Picked from the alliance chosen in INIT (B red, X blue), blue if none was picked
         public static final int BLUE_PIPELINE = 0;
         public static final int RED_PIPELINE = 1;
-        // how many tags make up the rectangle we aim at the middle of
-        public static final int TAGS_IN_RECTANGLE = 4;
+        // which tags to aim with, in order of preference. BIOBUZZ tags come in rows of 4 under each Cell (FTC SDK
+        // AprilTagGameDatabase): 30-33 red scoring, 34-37 red audience, 38-41 blue audience, 42-45 blue scoring.
+        // We aim at one row at a time: the first row in this list that's in view, and we stay on it while any of
+        // its tags are in view
+        public static final int[] RED_TARGET_IDS = {30, 31, 32, 33, 34, 35, 36, 37};
+        public static final int[] BLUE_TARGET_IDS = {42, 43, 44, 45, 38, 39, 40, 41};
         public static final double MAX_STALENESS_MS = 100;
         public static final double ALIVE_STALENESS_MS = 500;
 
-        // for working out distance from ty. Heights from the CAD (tag on an upward cell, Limelight on the
-        // turret). The tilt is a guess, TUNE: it should be measured
-        public static final double CAMERA_HEIGHT_IN = 12.3;
-        public static final double CAMERA_ANGLE_DEG = 25.0;
-        public static final double TAG_HEIGHT_IN = 49.7; // TUNE, height of the MIDDLE of the 4 tags
-        // the distance math assumes a raised cell's tag, so a Hive's lowered cell reads much too far away.
-        // Its direction is still good though, turning toward it is often how the raised cell comes into view.
-        // So distances stop here, past the end of the shot table anyway
+        // how far the camera tilts up. Only used to turn the Limelight's 3D positions into distance along the floor
+        public static final double CAMERA_ANGLE_DEG = 25.0; // TUNE, measure it
+        // distances stop here, past the end of the shot table anyway
         public static final double MAX_TARGET_DISTANCE_IN = 100;
         // how far the camera is out in front of the turret's axis, from the CAD
         public static final double CAMERA_FORWARD_IN = 6.2;
@@ -83,17 +82,24 @@ public final class RobotConstants {
         // flywheel control, power = (kS + kV * target) * (12V / battery) + kP * error
         // TUNE in ShotTuner: kV first with kP at 0, bump it until the flywheel settles right on target
         public static final double kS = 0.0; // TUNE, power it takes just to get past the friction
-        public static final double kV = 1.0 / 4100; // TUNE, about 1 / the top speed at 12V (it maxes out around 4000)
-        public static final double kP = 0.0005; // TUNE, 100 rpm low = 5% more power
+        public static final double kV = 0.0 / 4100; // TUNE, about 1 / the top speed at 12V (it maxes out around 4000)
+        public static final double kP = 0.001; // TUNE, 100 rpm low = 5% more power
+        // further below the target than this (spinning up, a ball just went through): full power until it's back.
+        // Fastest possible recovery at any battery voltage. 0 = off
+        public static final double BOOST_BELOW_RPM = 150; // TUNE
 
         // motor rpm, not wheel rpm. has to be below what it can actually reach (~4000) or there's
         // no power left to recover after each ball. TUNE, and retune the hoods if you change it
-        public static final double SHOOT_RPM = 3700;
+        public static final double SHOOT_RPM = 4000;
         // waiting for the turret to be on a tag, then shoot anyway: a camera that can't see tags shouldn't cost
         // the match. The turret doesn't search, so no point waiting long. A dead camera doesn't wait
         public static double AIM_WAIT_MS = 1000; // TUNE
         // gate opens once the flywheel is this close to the target
         public static final double GATE_OPEN_MARGIN_RPM = 150;
+        // while shooting, the flywheel this far under where it opened: close the gate and wait for it to come back
+        // (to within GATE_OPEN_MARGIN_RPM), so a slow wheel doesn't throw short shots. Has to be more than a
+        // normal ball's dip (SHOT_DIP_RPM) or it'd stop after every ball. 0 = off
+        public static final double GATE_CLOSE_BELOW_RPM = 400; // TUNE
 
         // shot counting: a ball going through pulls the flywheel down this far, then it recovers.
         // TUNE by watching "Shots fired" while feeding in ShotTuner
@@ -118,24 +124,29 @@ public final class RobotConstants {
         // From the sim's physics (gradlew -p sim shotTable), so it's only as true as the sim's guesses.
         // TUNE: replace these with real shots in ShotTuner. Past either end it uses the end point
         public static final ShotLookupTable SHOT_TABLE = new ShotLookupTable()
-                .add(24, 4000, 0.80, 0.90, 0.66)
-                .add(30, 4000, 0.60, 0.70, 0.66)
-                .add(36, 4000, 0.40, 0.40, 0.62)
-                .add(42, 4000, 0.30, 0.30, 0.60)
-                .add(48, 4000, 0.20, 0.20, 0.56)
-                .add(54, 4000, 0.00, 0.20, 0.80)
-                .add(60, 4000, 0.10, 0.20, 0.68) // from here on only some angles go in
-                .add(66, 4000, 0.10, 0.20, 0.72)
-                .add(72, 4000, 0.10, 0.10, 0.76)
-                .add(80, 4000, 0.00, 0.10, 0.80);
+                .add(44.9, 4200, 0.8, 0.00, 0.80)
+                .add(49.4, 4100, 0.8, 0.00, 0.80)
+                .add(52, 4000, 0.76, 0.00, 0.80)
+                .add(53, 4100, 0.78, 0.00, 0.80)
+                .add(53.5, 4200, 0.80, 0.00, 0.80)
+                .add(55.3, 4150, 0.76, 0.00, 0.80)
+                .add(58, 4200, 0.80, 0.00, 0.68) // from here on only some angles go in
+                .add(62, 4200, 0.74, 0.00, 0.76)
+                .add(66, 4200, 0.72, 0.00, 0.76)
+                .add(72, 4250, 0.72, 0.00, 0.80);
 
         // no tag in view: every shot uses the table at this distance. The camera can't see the tag from
         // up close, so close is the likely reason
-        public static final double FIXED_DISTANCE_IN = 30; // TUNE
+        public static final double FIXED_DISTANCE_IN = 58; // TUNE
+        // the shot distance (what the table is looked up with, LimelightSubsystem.getShotDistance): each new
+        // camera frame moves it this much of the way, so a 1-2 in flicker doesn't twitch the hoods
+        public static final double DISTANCE_SMOOTHING = 0.3;
+        // tag gone for a moment: keep the last distance this long before falling back to FIXED_DISTANCE_IN
+        public static final double DISTANCE_HOLD_SEC = 1.0;
 
         // shooting on the move (see ShotSolver). Not final so the sim can compare with it off, false just
         // points at the target
-        public static boolean LEAD_SHOTS = true;
+        public static boolean LEAD_SHOTS = false;
         // the camera turns with the turret, so too much lead puts the tags out of frame and we'd lose the
         // target. Past this the shot misses instead. Half the 3A's view plus a bit, since a tag past the
         // middle of the sticker is still in frame
@@ -182,8 +193,8 @@ public final class RobotConstants {
         // Not final: gamepad 2 tunes these live in ChunkMode, copy the numbers from telemetry back here
         public static double MAX_VEL = 960; // TUNE, deg/sec. Keep under about MAX_POWER / kV or it can't keep up
         public static double MAX_ACCEL = 2000; // TUNE, deg/sec^2. Lower = gentler starts and stops
-        public static double kV = 0.01; // TUNE, power per deg/sec of planned speed
-        public static double kP = 0.03; // TUNE, with the profile this only fixes small errors
+        public static double kV = 0.0; // TUNE, power per deg/sec of planned speed
+        public static double kP = 0.045; // TUNE, with the profile this only fixes small errors
         public static double kD = 0.003; // TUNE, power per deg/sec off the plan
         // D needs a clean speed. The analog encoder's is laggy and noisy, the motor's own encoder is much
         // better. Its cable has to be plugged into the hub (same port number as the motor)
@@ -199,9 +210,26 @@ public final class RobotConstants {
         public static double RESTART_DEG = 3.0; // TUNE, raise if it still twitches when on target
         // the plan got this far ahead of the turret (stuck, held by hand): start the plan over from where it is
         public static final double PROFILE_RESET_DEG = 30;
+        // between camera frames (and with the tag out of view) keep pointing the same way on the field using
+        // the gyro. false = camera only, like before (no swinging around past the stops while the tag's hidden).
+        // Gamepad 2 B toggles it
+        public static boolean FOLLOW_WITH_GYRO = true;
+        // CHECK: turn the robot left (counterclockwise from above), "Robot heading" in the turret telemetry
+        // should go UP. If it goes down, set this true (and the odometry needs fixing, field centric uses it too)
+        public static final boolean GYRO_REVERSED = false;
+        // also remember WHERE the tag is (camera distance + odometry), so it keeps pointing right while driving.
+        // false = only which way it was, which goes wrong once the robot drives somewhere else
+        public static boolean REMEMBER_TAG_POSITION = true;
+
+        // lost the tag (or never seen it) this long: sweep stop to stop until one shows up. Not while the gate's
+        // open or the camera's dead
+        public static boolean SEARCH_FOR_TAGS = true;
+        public static double SEARCH_AFTER_SEC = 0.75; // TUNE
+        public static double SEARCH_DEG_PER_SEC = 120; // TUNE, too fast and the camera can't read a tag going past
+
         // the turret can't point into the gap between the stops. When the tag is in there it waits at
         // the nearer stop, and once the tag is this much closer to the other stop it swings around to it
-        public static double WRAP_HYSTERESIS_DEG = 10;
+        public static double WRAP_HYSTERESIS_DEG = 3; // small: too much and it parks at the stop that can't see the tag
 
         // camera says the tags are less than this off center: leave the target alone. TUNE
         public static double AIM_DEADBAND_DEG = 1.0;

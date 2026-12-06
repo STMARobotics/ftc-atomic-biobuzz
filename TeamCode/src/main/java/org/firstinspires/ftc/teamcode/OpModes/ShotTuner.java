@@ -12,10 +12,18 @@ import org.firstinspires.ftc.teamcode.RobotConstants.Shooter;
 import org.firstinspires.ftc.teamcode.Subsystems.IntakeSubsystem;
 import org.firstinspires.ftc.teamcode.Subsystems.ShooterGateSubsystem;
 import org.firstinspires.ftc.teamcode.Subsystems.ShooterSubsystem;
+import org.firstinspires.ftc.teamcode.util.Alliance;
+import org.firstinspires.ftc.teamcode.util.ShotLookupTable;
+import org.firstinspires.ftc.teamcode.util.PoseStorage;
 
 /**
- * For filling in the shot table. Put the robot at a measured distance, shoot, adjust, repeat.
- * When the shots go in, copy the .add(...) line from telemetry into Shooter.SHOT_TABLE.
+ * For filling in the shot table. Put the robot somewhere, shoot, adjust, repeat. When the shots go in, copy
+ * the .add(...) line from telemetry into Shooter.SHOT_TABLE.
+ *
+ * The distance in that line is the Limelight's (LimelightSubsystem.getShotDistance), the exact number ChunkMode
+ * looks the table up with, so don't type in a tape-measured one. The turret aims by itself like in ChunkMode.
+ * During INIT: B picks red, X picks blue (which pipeline / tags).
+ * No tag in view: it falls back to the hand-set distance (right bumper / back) and says so.
  *
  * Controls (gamepad 1):
  *   right trigger  shoot (spins up, gate opens once the flywheel is at speed, wheels feed)
@@ -25,7 +33,7 @@ import org.firstinspires.ftc.teamcode.Subsystems.ShooterSubsystem;
  *   dpad right/left rpm +/- 10
  *   Y / A          pollen hood +/- 0.02
  *   X / B          nectar hood +/- 0.02
- *   right bumper   distance + 6 in, back resets it to 24
+ *   right bumper   hand-set distance + 6 in, back resets it to 24 (only used with no tag in view)
  *
  * Flywheel gains (gamepad 2), copy them into Shooter.kS, kV and kP when it holds speed:
  *   dpad up/down    kV +/- 0.000005
@@ -59,9 +67,15 @@ public class ShotTuner extends LinearOpMode {
         double lowestRPM = 0; // how far the flywheel dips while feeding, lower = worse recovery
         boolean wasShooting = false;
 
-        telemetry.addLine("Ready, measure the distance from the goal and set it with right bumper");
-        telemetry.update();
-        waitForStart();
+        while (opModeInInit()) {
+            if (gamepad1.b) PoseStorage.pickAlliance(Alliance.RED);
+            if (gamepad1.x) PoseStorage.pickAlliance(Alliance.BLUE);
+            Alliance picked = PoseStorage.pickedAlliance();
+            robot.limelight.setAlliance(picked);
+            telemetry.addLine("Alliance: " + (picked != null ? picked : "NOT PICKED, using blue") + " (B red, X blue)");
+            telemetry.update();
+        }
+        if (isStopRequested()) return;
 
         while (opModeIsActive()) {
             gamepad.readButtons();
@@ -107,6 +121,8 @@ public class ShotTuner extends LinearOpMode {
                     shooter.resetShotCount();
                 }
                 if (shooter.getRPM() >= rpm - Shooter.GATE_OPEN_MARGIN_RPM) gate.open();
+                // sagged too far: close until it's back, same as ShootCommand
+                if (Shooter.GATE_CLOSE_BELOW_RPM > 0 && shooter.getRPM() < rpm - Shooter.GATE_CLOSE_BELOW_RPM) gate.close();
                 if (gate.isOpen()) lowestRPM = Math.min(lowestRPM, shooter.getRPM());
             } else {
                 shooter.stop();
@@ -119,11 +135,24 @@ public class ShotTuner extends LinearOpMode {
             intake.setIntaking(gamepad.getTrigger(GamepadKeys.Trigger.LEFT_TRIGGER) > TRIGGER_THRESHOLD);
             intake.setOuttaking(gamepad.getButton(GamepadKeys.Button.LEFT_BUMPER));
 
-            // no scheduler here, so run the subsystems ourselves
+            // no scheduler here, so run the subsystems ourselves. Turret aims like AimCommand (no searching)
+            robot.drive.periodic();
+            robot.limelight.periodic();
+            if (robot.limelight.hasTarget() && robot.limelight.isNewFrame()) {
+                robot.turret.sawTag(robot.limelight.getXOffset(), robot.limelight.getLatencyMs(),
+                        robot.limelight.getDistance());
+            }
+            robot.turret.followTag();
+            robot.turret.periodic();
             shooter.periodic();
             intake.periodic();
 
-            telemetry.addData("Distance (in)", "%.0f", distance);
+            boolean fromCamera = robot.limelight.isShotDistanceFromCamera();
+            double tableDistance = fromCamera ? robot.limelight.getShotDistance() : distance;
+
+            telemetry.addData("Distance (in)", fromCamera ? "%.1f from the camera" : "%.0f HAND-SET, no tag in view",
+                    tableDistance);
+            telemetry.addData("Turret on target", robot.turret.isReadyToShoot());
             telemetry.addData("Lowest RPM while feeding", "%.0f", lowestRPM);
             telemetry.addData("Battery (V)", "%.2f", robot.batteryVolts());
             shooter.telemetrize(telemetry);
@@ -135,8 +164,11 @@ public class ShotTuner extends LinearOpMode {
             robot.hood.telemetrize(telemetry);
             intake.telemetrize(telemetry);
             telemetry.addLine();
-            telemetry.addLine(String.format(".add(%.0f, %.0f, %.2f, %.2f, %.2f)", distance, rpm, pollen, nectar,
-                    org.firstinspires.ftc.teamcode.RobotConstants.Shooter.SHOT_TABLE.get(distance).flightSec)); // time a real shot if you can
+            telemetry.addLine(String.format(".add(%.0f, %.0f, %.2f, %.2f, %.2f)", tableDistance, rpm, pollen, nectar,
+                    Shooter.SHOT_TABLE.get(tableDistance).flightSec)); // time a real shot if you can
+            ShotLookupTable.Setting table = Shooter.SHOT_TABLE.get(tableDistance);
+            telemetry.addData("Table says now", "rpm %.0f, pollen %.2f, nectar %.2f", table.rpm, table.pollenHood,
+                    table.nectarHood);
             telemetry.update();
         }
 

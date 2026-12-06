@@ -56,7 +56,8 @@ final class SimSettings {
         }
     }
 
-    private static final String SNAP = "Heading snap", DRIVE = "Driving", AIM = "Aiming", SEARCH = "Finding tags", FIELD = "Field";
+    private static final String SNAP = "Heading snap", DRIVE = "Driving", AIM = "Aiming", SEARCH = "Finding tags", FIELD = "Field",
+            CAMERA = "Camera";
 
     private static final List<Setting> ALL = new ArrayList<>();
 
@@ -83,8 +84,31 @@ final class SimSettings {
         slider(AIM, "Aim needed to shoot (deg)", "How close the turret has to be before the gate opens", Turret.class, "SHOOT_TOLERANCE_DEG", 0.5, 15, 0.5);
         slider(AIM, "Shoot anyway after (ms)", "RT with no tag in view", Shooter.class, "AIM_WAIT_MS", 0, 10000, 250);
 
+        toggle(SEARCH, "Search when it loses the tag", "Sweeps the turret stop to stop", Turret.class, "SEARCH_FOR_TAGS");
+        slider(SEARCH, "Sweep speed (deg/s)", "Too fast blurs the tags on a real camera", Turret.class, "SEARCH_DEG_PER_SEC", 30, 400, 10);
+        slider(SEARCH, "Wait before searching (s)", "", Turret.class, "SEARCH_AFTER_SEC", 0, 3, 0.05);
+        toggle(SEARCH, "Remember where the tag is", "Off: only which way it was, wrong once you drive", Turret.class, "REMEMBER_TAG_POSITION");
+
+        simToggle(CAMERA, "Pipelines", "Sim only. On: blue pipeline (0) only sees blue tags, red (1) only red. Off: sees every tag",
+                "filterByPipeline");
+        simSlider(CAMERA, "Tag dropouts", "Sim only. Chance a tag that was showing goes missing each frame", "dropChance", 0, 0.8, 0.02);
+        simSlider(CAMERA, "Dropout bursts", "Sim only. Chance a missing tag stays missing next frame", "dropStickiness", 0, 0.95, 0.05);
+        simSlider(CAMERA, "Edge of frame (deg)", "Sim only. Tags this close to the edge drop out half the time", "edgeDeg", 0, 15, 0.5);
+        simSlider(CAMERA, "Blur above (deg/s)", "Sim only. Turning the camera faster than this loses every tag. 0 = never", "blurDegPerSec", 0, 600, 10);
+        simToggle(CAMERA, "Send 3D", "Sim only. Off: like a pipeline without full 3D, the robot falls back to 2D", "send3d");
+        simSlider(CAMERA, "3D depth noise", "Sim only. Distance jitter as a fraction of the range", "depthNoise", 0, 0.1, 0.005);
+        simSlider(CAMERA, "Noise (deg)", "Sim only. Jitter on each tag's position", "noiseDeg", 0, 1, 0.01);
+
         ALL.add(new Setting(FIELD, "Hive stiffness", "Sim only. How hard a Hive holds at its end. Under about 0.20 the staged nectar tips it",
                 SimCollisions.class, "bistableTorque", 0.20, 0.50, 0.01, true));
+    }
+
+    private static void simToggle(String group, String label, String help, String field) {
+        ALL.add(new Setting(group, label, help, SimLimelight.class, field, 0, 1, 1, true));
+    }
+
+    private static void simSlider(String group, String label, String help, String field, double min, double max, double step) {
+        ALL.add(new Setting(group, label, help, SimLimelight.class, field, min, max, step, true));
     }
 
     private SimSettings() {}

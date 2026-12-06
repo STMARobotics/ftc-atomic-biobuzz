@@ -24,7 +24,7 @@
     {
       "name": "turret", "file": "robot/turret.glb", "pivot": [-1.85, 10.5, 0], "axis": [0, 1, 0],
       "_note": "the CAD has the shooter rotated, angleAtForward swings it to face +x when the encoder says forward",
-      "driver": { "type": "turret", "forwardDeg": 270, "clockwisePositive": true, "angleAtForward": -126.87 }
+      "driver": { "type": "turret", "forwardDeg": 160, "clockwisePositive": false, "angleAtForward": -126.87 }
     },
     {
       "name": "flywheels", "file": "robot/flywheels.glb", "parent": "turret",

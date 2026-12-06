@@ -69,6 +69,7 @@ public class ChunkMode extends RobotOpMode {
     private double nectarTrim = 0;
 
     private ShootCommand shootCommand;
+    private DriveCommand driveCommand;
     private Command intakeCommand;
     private Command outtakeCommand;
     private ShootCommand.Status lastShootStatus = ShootCommand.Status.IDLE;
@@ -95,16 +96,19 @@ public class ChunkMode extends RobotOpMode {
         if (alliance != null) robot.drive.setDriverForwardHeading(alliance.driverForwardRad);
 
         // Default commands, these run whenever nothing else is using the subsystem
-        robot.drive.setDefaultCommand(new DriveCommand(
+        driveCommand = new DriveCommand(
                 robot.drive,
                 () -> -gamepad1.left_stick_y,
                 () -> -gamepad1.left_stick_x,
                 () -> -gamepad1.right_stick_x,
                 () -> Drive.FULL_SPEED_SCALE * robot.driveScale(),
                 this::headingBiasAllowed
-        ));
+        );
+        robot.drive.setDefaultCommand(driveCommand);
 
-        robot.turret.setDefaultCommand(new AimCommand(robot.turret, robot.limelight, () -> autoAimEnabled));
+        robot.turret.setDefaultCommand(new AimCommand(robot.turret, robot.limelight, () -> autoAimEnabled,
+                // no sweeping mid-shot: gate open, or closed for a moment while the flywheel recovers
+                () -> !robot.gate.isOpen() && shootCommand.getStatus() != ShootCommand.Status.RECOVERING));
 
         // gate: closed unless the override is on, ShootCommand takes it over while shooting
         robot.gate.setDefaultCommand(new RunCommand(() -> {
@@ -127,12 +131,17 @@ public class ChunkMode extends RobotOpMode {
             List<String> faults = robot.faults();
             telemetry.addData("STATUS", faults.isEmpty() ? "OK" : faults.toString());
             telemetry.addData("Shooter", shootCommand.getStatus());
+            if (shootCommand.getPauses() > 0) {
+                telemetry.addData("Gate paused for low rpm", "%dx this shot", shootCommand.getPauses());
+            }
             telemetry.addData("Loop (ms)", "%.1f%s", loopMs, loopMs > 40 ? "  SLOW" : "");
             telemetry.addData("Gate override", gateOverride);
             telemetry.addData("Auto aim", autoAimEnabled);
+            telemetry.addData("Snap to 90", "%s  (heading %.0f deg)", driveCommand.getBiasStatus(),
+                    Math.toDegrees(robot.drive.fieldHeading()));
             telemetry.addData("Turret tune (gp2)", tuneLine());
             telemetry.addData("Shot distance (in)", "%.1f%s", shotDistance(),
-                    robot.limelight.hasTarget() ? "" : "  (no tag, fixed shot)");
+                    robot.limelight.isShotDistanceFromCamera() ? "" : "  (no tag, fixed shot)");
             robot.telemetrize(telemetry);
             telemetry.update();
         }));
@@ -252,6 +261,7 @@ public class ChunkMode extends RobotOpMode {
      *   dpad left/right  pick which number (the one in [brackets])
      *   dpad up/down     change it
      *   X                auto aim on/off (turn it off to test steps without the camera)
+     *   B                gyro tracking on/off (off = camera only)
      *   bumpers          step the goal 45 deg left / right (watch it settle)
      */
     private void configureTurretTuning() {
@@ -263,6 +273,8 @@ public class ChunkMode extends RobotOpMode {
         tuner.getGamepadButton(GamepadKeys.Button.DPAD_DOWN).whenPressed(() -> nudgeTuneValue(-1));
         tuner.getGamepadButton(GamepadKeys.Button.X)
                 .whenPressed(() -> autoAimEnabled = !autoAimEnabled);
+        tuner.getGamepadButton(GamepadKeys.Button.B)
+                .whenPressed(() -> Turret.FOLLOW_WITH_GYRO = !Turret.FOLLOW_WITH_GYRO);
         // seen from above, left is counterclockwise = a bigger angle
         tuner.getGamepadButton(GamepadKeys.Button.LEFT_BUMPER)
                 .whenPressed(() -> robot.turret.aimAtAngle(robot.turret.getTargetAngle() + 45));
@@ -316,9 +328,8 @@ public class ChunkMode extends RobotOpMode {
         return Shooter.SHOT_TABLE.get(shotDistance()).rpm;
     }
 
-    // from the camera when it sees a tag, otherwise the fixed shot
+    // the camera's distance (smoothed, held through short dropouts), otherwise the fixed shot
     private double shotDistance() {
-        double distance = robot.limelight.getDistance();
-        return Double.isNaN(distance) ? Shooter.FIXED_DISTANCE_IN : distance;
+        return robot.limelight.getShotDistance();
     }
 }
