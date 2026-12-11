@@ -95,50 +95,8 @@ class TagSearchTest extends SimTest {
         }
     }
 
-    // nothing in view at the start: facing away from the cell, with the camera on the turret
     @Test
-    void turretFindsTheTagWhenItCantSeeOne() throws Exception {
-        try (SimHarness sim = new SimHarness()) {
-            sim.physics.placeRobot(72, 30, -Math.PI / 2);
-            sim.init("ChunkMode");
-            sim.press("b");
-            SimHarness.sleep(100);
-            assertTrue(sim.physics.limelightTags().isEmpty(), "it should start with nothing in view");
-            double before = sim.physics.turretDeg;
-            SimHarness.sleep(400);
-            assertEquals(before, sim.physics.turretDeg, 0.01, "nothing moves during INIT");
-            sim.start();
-            long from = System.nanoTime();
-            assertTrue(sim.waitUntil(() -> "true".equals(sim.telemetry("Limelight has target")), 6), "it should find the tag");
-            System.out.printf("SEARCH found a tag in %.1f s%n", (System.nanoTime() - from) / 1e9);
-            assertTrue(sim.waitUntil(() -> Math.abs(Double.parseDouble(sim.telemetry("Limelight tx (deg)"))) < 3, 2), "and center it");
-            assertEquals("false", sim.telemetry("Turret searching"), "and stop looking");
-        }
-    }
-
-    // lost it after having it: the robot turned away with the tag blocked. Finds it again, starting close by
-    // off to the side and the search starts going the other way: it shouldn't have to go all the way around
-    // first. This cost a drive-by every shot, the first ball went 3 s late
-    @Test
-    void turretFindsATagOffToTheSideQuickly() throws Exception {
-        try (SimHarness sim = new SimHarness()) {
-            sim.physics.placeRobot(12, 17, Math.PI / 2);
-            SimHarness.sleep(200);
-            sim.init("ChunkMode");
-            sim.press("b");
-            SimHarness.sleep(100);
-            assertTrue(sim.physics.limelightTags().isEmpty(), "it should start with nothing in view");
-            sim.start();
-            long from = System.nanoTime();
-            assertTrue(sim.waitUntil(() -> "true".equals(sim.telemetry("Limelight has target")), 4), "it should find the tag");
-            double took = (System.nanoTime() - from) / 1e9;
-            System.out.printf("SEARCH found one off to the side in %.1f s%n", took);
-            assertTrue(took < 2.2, "that should be quick, took " + took);
-        }
-    }
-
-    @Test
-    void turretFindsTheTagAgainAfterLosingIt() throws Exception {
+    void turretStopsWhenItLosesTheTag() throws Exception {
         try (SimHarness sim = new SimHarness()) {
             sim.physics.placeRobot(72, 30, Math.PI / 2);
             sim.init("ChunkMode");
@@ -149,13 +107,15 @@ class TagSearchTest extends SimTest {
             // teleporting isn't something a gyro knows about, so as far as it can tell the tag moved
             sim.physics.placeRobot(120, 30, Math.PI / 2);
             assertTrue(sim.waitUntil(() -> "false".equals(sim.telemetry("Limelight has target")), 2), "it should lose it");
-            assertTrue(sim.waitUntil(() -> "true".equals(sim.telemetry("Turret searching")), 2), "then start looking");
-            assertTrue(sim.waitUntil(() -> "true".equals(sim.telemetry("Limelight has target")), 8), "and find it");
+            assertTrue(sim.waitUntil(() -> sim.telemetry("Turret tracking").startsWith("LOST"), 2), "then stop");
+            double at = sim.physics.turretDeg;
+            SimHarness.sleep(800);
+            assertEquals(at, sim.physics.turretDeg, 2, "and stay stopped");
         }
     }
 
     @Test
-    void turretDoesntSearchWithADeadCamera() throws Exception {
+    void turretStaysStillWithADeadCamera() throws Exception {
         try (SimHarness sim = new SimHarness()) {
             sim.physics.placeRobot(72, 30, -Math.PI / 2);
             sim.init("ChunkMode").start();
@@ -163,7 +123,6 @@ class TagSearchTest extends SimTest {
             SimHarness.sleep(1000); // whatever it was doing, the frames have gone stale by now
             double at = sim.physics.turretDeg;
             SimHarness.sleep(1000);
-            assertEquals("false", sim.telemetry("Turret searching"));
             assertEquals(at, sim.physics.turretDeg, 2, "no point sweeping a dead camera around");
         }
     }

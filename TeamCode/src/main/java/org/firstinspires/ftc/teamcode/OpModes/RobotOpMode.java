@@ -19,8 +19,8 @@ import java.util.List;
  * during INIT so problems get caught before the match instead of during it.
  * Autos also save the pose every loop so teleop can pick it up (PoseStorage).
  *
- * The scheduler doesn't run until START, so nothing moves during init unless an auto does it
- * on purpose in setup().
+ * The scheduler doesn't run until START. The only thing that moves during init is the intake and flower
+ * stowing (every OpMode), plus anything an auto does on purpose in setup().
  */
 public abstract class RobotOpMode extends CommandOpMode {
 
@@ -39,6 +39,7 @@ public abstract class RobotOpMode extends CommandOpMode {
         CommandScheduler.getInstance().setBulkReading(hardwareMap, LynxModule.BulkCachingMode.MANUAL);
         robot = new Robot(hardwareMap, startPose());
         register(robot.subsystems());
+        robot.intake.stowNow(); // every OpMode starts with the intake and flower stowed
         log = new MatchLog(getClass().getSimpleName(), Robot.LOG_COLUMNS);
         setup();
     }
@@ -69,10 +70,12 @@ public abstract class RobotOpMode extends CommandOpMode {
 
     @Override
     public void initialize_loop() {
+        robot.intake.stowNow(); // keep sending it, in case the servo wasn't listening the first time
         List<String> faults = robot.faults();
-        telemetry.addLine(faults.isEmpty() ? "READY, nothing moves until START" : "CHECK THE ROBOT:");
+        telemetry.addLine(faults.isEmpty() ? "READY, only the intake stows until START" : "CHECK THE ROBOT:");
         for (String fault : faults) telemetry.addLine("  " + fault);
         initTelemetry();
+        robot.intake.telemetrize(telemetry); // "Intake pivot ... (servo 1.00)" says the stow went out
         telemetry.update();
         sleep(50);
     }

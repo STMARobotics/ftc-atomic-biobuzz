@@ -9,8 +9,9 @@ public final class RobotConstants {
     private RobotConstants() {}
 
     public static final class HardwareNames {
-        public static final String FLYWHEEL_MOTOR = "flywheelMotor"; // the one with the encoder
-        public static final String FLYWHEEL_MOTOR_2 = "flywheelMotor2";
+        public static final String FLYWHEEL_MOTOR = "flywheelMotor"; // the flywheel, and its encoder is the rpm we read
+        // the feeder on the turret (6000 rpm motor), still called flywheelMotor2 in the config
+        public static final String FEEDER_MOTOR = "flywheelMotor2";
         public static final String TURRET_MOTOR = "turretMotor";
         public static final String TURRET_ENCODER = "yawEncoder";
         public static final String PIVOT_SERVO = "pivotServo";
@@ -46,6 +47,22 @@ public final class RobotConstants {
         private Battery() {}
     }
 
+    /**
+     * Autos that wait for the Hive to tip before shooting (WaitForHiveTipCommand). Watches our tags' ty
+     */
+    public static final class HiveTip {
+        // tags in view when we got there: they have to move up/down this much in the picture to count. TUNE
+        public static final double MOVE_DEG = 4;
+        // then it's settled once ty moves slower than this... TUNE: higher starts shooting sooner, mid-wobble
+        public static final double SETTLED_DEG_PER_SEC = 5;
+        // ...for this long. TUNE
+        public static final double SETTLED_MS = 300;
+        // how long after arriving it decides whether the tags were in view to begin with
+        public static final double BASELINE_MS = 500;
+
+        private HiveTip() {}
+    }
+
     public static final class Limelight {
         public static final boolean ENABLED = true; // missing from the config just turns auto aim off
         // each pipeline only sees its own alliance's tags (set up in the Limelight web page).
@@ -77,16 +94,26 @@ public final class RobotConstants {
 
     public static final class Shooter {
         public static final double TICKS_PER_REV = 28;
-        public static final double READY_TOLERANCE_RPM = 75;
+        // the gate only opens while the flywheel is within this of the target, and closes the moment it isn't.
+        // Smaller = more consistent shots but a slower fire rate (it waits out each ball's dip). TUNE
+        public static final double SHOOT_DEADBAND_RPM = 100;
+
+        // the turret's feeder runs at this whenever the flywheel's on. Flip REVERSED if it pushes balls back down
+        public static final double FEEDER_POWER = 1.0;
+        public static final boolean FEEDER_REVERSED = true; // TUNE, was the old second flywheel motor's direction
 
         // flywheel control, power = (kS + kV * target) * (12V / battery) + kP * error
         // TUNE in ShotTuner: kV first with kP at 0, bump it until the flywheel settles right on target
         public static final double kS = 0.0; // TUNE, power it takes just to get past the friction
-        public static final double kV = 0.0 / 4100; // TUNE, about 1 / the top speed at 12V (it maxes out around 4000)
-        public static final double kP = 0.001; // TUNE, 100 rpm low = 5% more power
+        // a starting guess, the controller learns the rest ("Flywheel kV learned", copy it here once it's steady)
+        public static final double kV = 0.000225; // TUNE, power per rpm at 12V: holding 4000 rpm takes about 0.9
+        public static final double kP = 0.002; // TUNE, 100 rpm off = 0.2 power. Was 0.05 = bang-bang
+        // how fast it learns the holding power: power per rpm off per second. Higher = locks on faster but can
+        // wobble. TUNE
+        public static final double kI = 0.004;
         // further below the target than this (spinning up, a ball just went through): full power until it's back.
         // Fastest possible recovery at any battery voltage. 0 = off
-        public static final double BOOST_BELOW_RPM = 150; // TUNE
+        public static final double BOOST_BELOW_RPM = 0; // TUNE
 
         // motor rpm, not wheel rpm. has to be below what it can actually reach (~4000) or there's
         // no power left to recover after each ball. TUNE, and retune the hoods if you change it
@@ -94,46 +121,32 @@ public final class RobotConstants {
         // waiting for the turret to be on a tag, then shoot anyway: a camera that can't see tags shouldn't cost
         // the match. The turret doesn't search, so no point waiting long. A dead camera doesn't wait
         public static double AIM_WAIT_MS = 1000; // TUNE
-        // gate opens once the flywheel is this close to the target
-        public static final double GATE_OPEN_MARGIN_RPM = 150;
-        // while shooting, the flywheel this far under where it opened: close the gate and wait for it to come back
-        // (to within GATE_OPEN_MARGIN_RPM), so a slow wheel doesn't throw short shots. Has to be more than a
-        // normal ball's dip (SHOT_DIP_RPM) or it'd stop after every ball. 0 = off
-        public static final double GATE_CLOSE_BELOW_RPM = 400; // TUNE
 
         // shot counting: a ball going through pulls the flywheel down this far, then it recovers.
         // TUNE by watching "Shots fired" while feeding in ShotTuner
         public static final double SHOT_DIP_RPM = 250;
         public static final double SHOT_RECOVER_RPM = 100;
+        // auto: a volley ends once the gate has been open this long with no ball going out (empty). TUNE:
+        // shorter wastes less time, too short and a slow ball gets left behind
+        public static final long EMPTY_AFTER_MS = 1200; // auto only. Feeding at half speed spaces balls out more
 
-        // if the flywheel can't get within GATE_OPEN_MARGIN_RPM (low battery, drag), shoot anyway
-        // after this long once it's at least FALLBACK_MIN_FRACTION of the target. Short beats nothing
-        public static final double SPINUP_TIMEOUT_MS = 2000; // TUNE
-        public static final double FALLBACK_MIN_FRACTION = 0.9; // TUNE
-        // no encoder at all (motor missing): it runs at full power, open the gate after this long
-        public static final double BLIND_SPINUP_MS = 1500; // TUNE
-
-        // jam: gate open and feeding but no shot counted for this long -> back the balls out briefly.
-        // stops after MAX_UNJAMS tries in a row (probably just empty). needs SHOT_DIP_RPM tuned
-        public static final boolean JAM_DETECTION = true;
-        public static final double JAM_TIMEOUT_MS = 1500; // TUNE
-        public static final double UNJAM_MS = 250; // TUNE
-        public static final int MAX_UNJAMS = 2;
 
         // distance from the camera to the tag (in) -> flywheel rpm, pollen hood, nectar hood, flight time (sec)
         // From the sim's physics (gradlew -p sim shotTable), so it's only as true as the sim's guesses.
         // TUNE: replace these with real shots in ShotTuner. Past either end it uses the end point
         public static final ShotLookupTable SHOT_TABLE = new ShotLookupTable()
-                .add(44.9, 4200, 0.8, 0.00, 0.80)
-                .add(49.4, 4100, 0.8, 0.00, 0.80)
+                .add(44.9, 4000, 0.8, 0.00, 0.80)
+                .add(49.4, 4000, 0.8, 0.00, 0.80)
                 .add(52, 4000, 0.76, 0.00, 0.80)
-                .add(53, 4100, 0.78, 0.00, 0.80)
-                .add(53.5, 4200, 0.80, 0.00, 0.80)
-                .add(55.3, 4150, 0.76, 0.00, 0.80)
-                .add(58, 4200, 0.80, 0.00, 0.68) // from here on only some angles go in
-                .add(62, 4200, 0.74, 0.00, 0.76)
-                .add(66, 4200, 0.72, 0.00, 0.76)
-                .add(72, 4250, 0.72, 0.00, 0.80);
+                .add(53, 4000, 0.78, 0.00, 0.80)
+                .add(53.5, 4000, 0.80, 0.00, 0.80)
+                .add(55.3, 4000, 0.76, 0.00, 0.80)
+                .add(57, 4100, 0.68, 0.40, 0.80)
+                .add(58, 4000, 0.80, 0.00, 0.68) // from here on only some angles go in
+                .add(62, 4000, 0.74, 0.00, 0.76)
+                .add(66, 4000, 0.72, 0.00, 0.76)
+                .add(69, 4100, .74, .52, 0.80)
+                .add(72, 4000, 0.72, 0.00, 0.80);
 
         // no tag in view: every shot uses the table at this distance. The camera can't see the tag from
         // up close, so close is the likely reason
@@ -221,11 +234,9 @@ public final class RobotConstants {
         // false = only which way it was, which goes wrong once the robot drives somewhere else
         public static boolean REMEMBER_TAG_POSITION = true;
 
-        // lost the tag (or never seen it) this long: sweep stop to stop until one shows up. Not while the gate's
-        // open or the camera's dead
-        public static boolean SEARCH_FOR_TAGS = true;
-        public static double SEARCH_AFTER_SEC = 0.75; // TUNE
-        public static double SEARCH_DEG_PER_SEC = 120; // TUNE, too fast and the camera can't read a tag going past
+        // lost the tag for this long: the turret stops where it is (power off). Short dropouts are normal, it
+        // keeps tracking through those. Mid swing-around past the stops it finishes the swing first. TUNE
+        public static double LOST_AFTER_SEC = 0.25;
 
         // the turret can't point into the gap between the stops. When the tag is in there it waits at
         // the nearer stop, and once the tag is this much closer to the other stop it swings around to it
@@ -233,6 +244,11 @@ public final class RobotConstants {
 
         // camera says the tags are less than this off center: leave the target alone. TUNE
         public static double AIM_DEADBAND_DEG = 1.0;
+        // each camera frame moves where we think the tag is only this fraction of the way, so frame-to-frame
+        // jitter doesn't shake the turret. Changes bigger than AIM_SMOOTH_WITHIN_DEG are taken at once (the
+        // tag really moved, or we just found it). 1 = off. TUNE: lower is steadier but slower to settle
+        public static double AIM_SMOOTHING = 0.4;
+        public static double AIM_SMOOTH_WITHIN_DEG = 4;
 
         // close enough to start shooting. TUNE
         public static double SHOOT_TOLERANCE_DEG = 4;
@@ -241,6 +257,16 @@ public final class RobotConstants {
         public static final double MANUAL_SPEED_DEG_PER_SEC = 90; // TUNE
 
         private Turret() {}
+    }
+
+    public static final class Auto {
+        // a path gives up (the auto moves on) once the robot's been slower than this...
+        public static final double STALL_SPEED_IN_PER_SEC = 2; // TUNE
+        public static final double STALL_TURN_DEG_PER_SEC = 10; // ...and not turning either (turn-in-place paths)
+        public static final double STALL_SEC = 0.6; // ...for this long. TUNE: too short and a slow finish gives up early
+        public static final double STALL_GRACE_SEC = 0.5; // the start of every path doesn't count
+
+        private Auto() {}
     }
 
     public static final class IntakePivot {
@@ -260,8 +286,8 @@ public final class RobotConstants {
         public static final boolean ENABLED = true; // false and A does nothing, the servo holds stowed
 
         // servo positions, TUNE
-        public static final double STOWED = 0.0;
-        public static final double DEPLOYED = 1.0;
+        public static final double STOWED = 1.0;
+        public static final double DEPLOYED = 0.0;
 
         private Flower() {}
     }
@@ -273,7 +299,6 @@ public final class RobotConstants {
         public static final double INTAKE_POWER = 1.0;
         public static final double FEED_POWER = 1.0; // pushing balls through the gate into the shooter
         public static final double OUTTAKE_POWER = -1.0;
-        public static final double UNJAM_POWER = -0.6; // the shooter's short back-out pulse, TUNE
 
         // power ramps up at this rate instead of jumping, the jump is what sags the battery the most.
         // 4 = 0 to full in a quarter second. stopping is always instant

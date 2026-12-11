@@ -70,7 +70,7 @@ class ShootingTest extends SimTest {
     }
 
     @Test
-    void shotsDontGetSprayedWhileSearching() throws Exception {
+    void turretStaysStillWhileShootingWithNoTag() throws Exception {
         try (SimHarness sim = new SimHarness()) {
             sim.physics.placeRobot(72, 30, -Math.PI / 2);
             sim.physics.limelightHidden = true; // never finds anything
@@ -79,7 +79,7 @@ class ShootingTest extends SimTest {
             assertTrue(sim.waitUntil(() -> sim.physics.balls < 4, 8), "RT still shoots eventually");
             double at = sim.physics.turretDeg;
             SimHarness.sleep(600);
-            assertEquals(at, sim.physics.turretDeg, 2, "the turret holds still while the gate's open");
+            assertEquals(at, sim.physics.turretDeg, 2, "lost the tag: the turret stays stopped");
         }
     }
 
@@ -95,41 +95,26 @@ class ShootingTest extends SimTest {
         }
     }
 
+    // the gate only opens inside the deadband: a flywheel that can't get there never shoots short
     @Test
-    void weakBatteryStillShootsInsteadOfWaitingForever() throws Exception {
+    void weakBatteryNeverShootsOutsideTheDeadband() throws Exception {
         try (SimHarness sim = new SimHarness()) {
             sim.physics.batteryRestVolts = 9.3; // can't reach full speed anymore
             sim.init("ChunkMode").start();
             sim.hold("rt", 1.0);
-            Set<String> statuses = sim.watch("Shooter", 8, () -> sim.physics.balls == 0);
-            assertTrue(statuses.contains("SHOOTING_LOW_RPM"), "should fall back to low rpm shots: " + statuses);
-            assertEquals(0, sim.physics.balls, "every ball should still go out");
+            SimHarness.sleep(3000);
+            assertEquals(4, sim.physics.balls, "no short shots");
         }
     }
 
     @Test
-    void jamGetsClearedAutomatically() throws Exception {
-        try (SimHarness sim = new SimHarness()) {
-            sim.physics.jamNextBall = true;
-            sim.init("ChunkMode").start();
-            sim.hold("rt", 1.0);
-            Set<String> statuses = sim.watch("Shooter", 8, () -> sim.physics.balls == 0);
-            assertTrue(statuses.contains("UNJAMMING"), "should notice the jam and back it out: " + statuses);
-            assertTrue(!sim.physics.jammed, "jam should be cleared");
-            assertEquals(0, sim.physics.balls, "every ball should still go out after the jam");
-        }
-    }
-
-    @Test
-    void noFlywheelEncoderStillShoots() throws Exception {
+    void noFlywheelEncoderNeverShoots() throws Exception {
         try (SimHarness sim = new SimHarness()) {
             sim.world.unplug(HardwareNames.FLYWHEEL_MOTOR); // the motor with the encoder
             sim.init("ChunkMode").start();
             sim.hold("rt", 1.0);
-            Set<String> statuses = sim.watch("Shooter", 8, () -> sim.physics.balls == 0);
-            assertTrue(statuses.contains("SHOOTING_NO_ENCODER"), "should shoot on a timer: " + statuses);
-            assertEquals(0, sim.physics.balls, "every ball should still get fed");
-            assertTrue(sim.physics.shotsLaunched >= 1, "at least some should make it out on one motor");
+            SimHarness.sleep(3000);
+            assertEquals(4, sim.physics.balls, "can't tell the speed, so it can't know it's in the deadband");
         }
     }
 }

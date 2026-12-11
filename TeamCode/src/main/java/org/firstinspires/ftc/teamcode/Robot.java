@@ -7,7 +7,11 @@ import com.qualcomm.robotcore.util.Range;
 import com.seattlesolvers.solverslib.command.Subsystem;
 
 import org.firstinspires.ftc.robotcore.external.Telemetry;
+import org.firstinspires.ftc.teamcode.Commands.AimCommand;
+import org.firstinspires.ftc.teamcode.Commands.ShootCommand;
 import org.firstinspires.ftc.teamcode.RobotConstants.Battery;
+import org.firstinspires.ftc.teamcode.RobotConstants.Shooter;
+import org.firstinspires.ftc.teamcode.util.ShotLookupTable;
 import org.firstinspires.ftc.teamcode.Subsystems.DrivetrainSubsystem;
 import org.firstinspires.ftc.teamcode.Subsystems.HoodSubsystem;
 import org.firstinspires.ftc.teamcode.Subsystems.IntakeSubsystem;
@@ -19,6 +23,8 @@ import org.firstinspires.ftc.teamcode.util.Devices;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.BooleanSupplier;
+import java.util.function.DoubleSupplier;
 
 /**
  * Every subsystem on the robot, built once so teleop, auto and the tuners all get the same robot.
@@ -58,6 +64,44 @@ public class Robot {
         gate = new ShooterGateSubsystem(hardwareMap);
         hood = new HoodSubsystem(hardwareMap);
         intake = new IntakeSubsystem(hardwareMap);
+    }
+
+    // ---- shooting and aiming, built here so teleop, autos and ShotTuner all do exactly the same thing ----
+
+    /**
+     * Turret on the tag (or nothing to aim with: auto aim off, dead camera)
+     */
+    public boolean aimReady(BooleanSupplier autoAimEnabled) {
+        return !autoAimEnabled.getAsBoolean() || !limelight.isAlive()
+                || (turret.isReadyToShoot() && limelight.hasTarget());
+    }
+
+    public AimCommand aimCommand(BooleanSupplier autoAimEnabled) {
+        return new AimCommand(turret, limelight, autoAimEnabled);
+    }
+
+    /**
+     * @param rpm flywheel target, usually tableRpm()
+     */
+    public ShootCommand shootCommand(BooleanSupplier autoAimEnabled, DoubleSupplier rpm) {
+        return new ShootCommand(shooter, gate, intake, () -> aimReady(autoAimEnabled), rpm);
+    }
+
+    public ShotLookupTable.Setting tableShot() {
+        return Shooter.SHOT_TABLE.get(limelight.getShotDistance());
+    }
+
+    public double tableRpm() {
+        return tableShot().rpm;
+    }
+
+    /**
+     * Hoods follow the shot table (plus trims). Whole percents only, so camera noise doesn't twitch the servos
+     */
+    public void hoodsFromTable(double pollenTrim, double nectarTrim) {
+        ShotLookupTable.Setting shot = tableShot();
+        hood.setPositions(Math.round((shot.pollenHood + pollenTrim) * 100) / 100.0,
+                Math.round((shot.nectarHood + nectarTrim) * 100) / 100.0);
     }
 
     /**
@@ -124,7 +168,8 @@ public class Robot {
 
     public static final String[] LOG_COLUMNS = {
             "loop_ms", "battery", "x", "y", "heading_deg", "fly_rpm", "fly_target", "shots",
-            "gate_open", "intake_power", "pivot_down", "turret_deg", "faults"
+            "gate_open", "intake_power", "pivot_down", "turret_deg", "shot_dist_in", "dist_from_camera",
+            "tags_seen", "faults"
     };
 
     /**
@@ -136,6 +181,7 @@ public class Robot {
                 loopMs, batteryVolts(), pose.x(), pose.y(), Math.toDegrees(pose.heading()),
                 shooter.getRPM(), shooter.getTargetRPM(), shooter.getShotsFired(),
                 gate.isOpen(), intake.getWheelPower(), intake.isPivotDown(), turret.getAngle(),
+                limelight.getShotDistance(), limelight.isShotDistanceFromCamera(), limelight.hasTarget(),
                 faults().isEmpty() ? "" : faults().toString()
         };
     }

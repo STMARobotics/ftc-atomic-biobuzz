@@ -28,7 +28,8 @@ import java.util.function.DoubleSupplier;
  * + tx, and the camera's distance). We keep pointing there as the robot drives and turns, even with the tag
  * out of view. That also handles the gap between the stops: when the tag's direction goes into the gap it
  * waits at the nearer stop, and swings around to the other one once the tag is closer to that side.
- * Lost for a while (or never seen): search() sweeps stop to stop until a tag shows up.
+ * Lost the tag: stop() and it just stops where it is, unless it's partway through swinging around to the
+ * other stop, then it finishes the swing first (the camera can't see during a swing anyway).
  *
  * Checking it on the robot (ChunkMode telemetry):
  *   1. Set Turret.ENABLED = false, turn the turret by hand. "Turret angle" should read about 0 at the
@@ -61,9 +62,11 @@ public class TurretSubsystem extends SubsystemBase {
     // and where it is on the field (odometry inches), NaN if we didn't get a distance
     private double tagX = Double.NaN, tagY = Double.NaN;
 
-    private boolean searching = false;
+    private boolean stopped = false; // lost the tag: power off, until it sees one again
+    private boolean wrapping = false; // swinging around past the stops, finish this even if the tag's lost
     private boolean tagInGap = false; // the tag's direction is between the stops, where we can't point
-    private double searchGoal; // the stop it's sweeping toward
+    // how close to its target counts as aimed (the gate waits for it). Auto tightens it
+    private double shootToleranceDeg = Turret.SHOOT_TOLERANCE_DEG;
 
     // the last half second of turret angles and gyro headings. A camera frame is from the past, so it has to
     // be matched with where the turret and robot were when it was taken. Also used for speed
@@ -114,7 +117,9 @@ public class TurretSubsystem extends SubsystemBase {
         measureSpeed(angle, now);
         remember(angle, now);
 
-        if (!Turret.ENABLED || turretMotor == null || yawEncoder == null) {
+        if (wrapping && Math.abs(goalAngle - angle) <= Turret.TOLERANCE_DEG) wrapping = false;
+
+        if (!Turret.ENABLED || turretMotor == null || yawEncoder == null || stopped) {
             power = 0;
             setpoint = angle; // so it doesn't jump when it comes back
             setpointVel = 0;
@@ -164,8 +169,7 @@ public class TurretSubsystem extends SubsystemBase {
         double maxStep = Turret.MAX_ACCEL * dt;
         // keep up with the goal (robot turning), plus catch up: the fastest we can still stop from in the
         // distance left
-        // searching goes slower so the camera can read a tag going past
-        double maxVel = searching ? Math.min(Turret.MAX_VEL, Turret.SEARCH_DEG_PER_SEC) : Turret.MAX_VEL;
+        double maxVel = Turret.MAX_VEL;
         double wanted = goalVel + Math.signum(distance)
                 * Math.min(maxVel, Math.sqrt(2 * Turret.MAX_ACCEL * Math.abs(distance)));
         setpointVel += Range.clip(wanted - setpointVel, -maxStep, maxStep);
@@ -213,7 +217,8 @@ public class TurretSubsystem extends SubsystemBase {
         goalVel = 0;
         tagFieldDeg = Double.NaN;
         tagX = tagY = Double.NaN;
-        searching = false;
+        stopped = false;
+        wrapping = false;
     }
 
     /**
@@ -223,50 +228,39 @@ public class TurretSubsystem extends SubsystemBase {
      * @param distanceIn camera to tag, NaN if unknown (then only its direction is remembered)
      */
     public void sawTag(double txDeg, double frameAgeMs, double distanceIn) {
-        searching = false;
+        stopped = false;
         int i = indexAt(System.nanoTime() - (long) (frameAgeMs * 1e6));
         double angleThen = i >= 0 ? historyAngle[i] : getAngle();
         if (!Turret.FOLLOW_WITH_GYRO) {
             // camera only: where the turret was when the frame was taken + tx
             tagFieldDeg = Double.NaN;
-            goalAngle = wrapToReachable(angleThen + DIR * txDeg);
+            setGoal(wrapToReachable(angleThen + DIR * txDeg));
             goalVel = 0;
             return;
         }
         double headingThen = i >= 0 ? historyHeading[i] : headingDeg();
-        tagFieldDeg = headingThen + turretBearing(angleThen) - txDeg;
+        double seenDeg = headingThen + turretBearing(angleThen) - txDeg;
+        // small changes are jitter: move only part of the way. Big ones are real, take them
+        double change = Double.isNaN(tagFieldDeg) ? Double.NaN
+                : Math.IEEEremainder(seenDeg - tagFieldDeg, 360);
+        boolean smooth = !Double.isNaN(change) && Math.abs(change) < Turret.AIM_SMOOTH_WITHIN_DEG;
+        double blend = smooth ? Turret.AIM_SMOOTHING : 1;
+        tagFieldDeg = smooth ? tagFieldDeg + change * blend : seenDeg;
 
         if (Turret.REMEMBER_TAG_POSITION && !Double.isNaN(distanceIn) && i >= 0) {
             // camera position then: the robot plus the camera's offset out along the turret
             double turretDir = Math.toRadians(headingThen + turretBearing(angleThen));
             double camX = historyX[i] + Limelight.CAMERA_FORWARD_IN * Math.cos(turretDir);
             double camY = historyY[i] + Limelight.CAMERA_FORWARD_IN * Math.sin(turretDir);
-            double toTag = Math.toRadians(tagFieldDeg);
-            tagX = camX + distanceIn * Math.cos(toTag);
-            tagY = camY + distanceIn * Math.sin(toTag);
+            double toTag = Math.toRadians(seenDeg);
+            double seenX = camX + distanceIn * Math.cos(toTag);
+            double seenY = camY + distanceIn * Math.sin(toTag);
+            boolean had = !Double.isNaN(tagX);
+            tagX = had ? tagX + (seenX - tagX) * blend : seenX;
+            tagY = had ? tagY + (seenY - tagY) * blend : seenY;
         } else {
             tagX = tagY = Double.NaN;
         }
-    }
-
-    /**
-     * Sweep stop to stop looking for a tag, call every loop while lost. A tag sighting (sawTag) ends it
-     */
-    public void search() {
-        if (!searching) {
-            searching = true;
-            // the far stop first, that covers the most ground
-            double mid = (Turret.MIN_ANGLE_DEG + Turret.MAX_ANGLE_DEG) / 2;
-            searchGoal = getAngle() < mid ? Turret.MAX_ANGLE_DEG : Turret.MIN_ANGLE_DEG;
-        } else if (Math.abs(getAngle() - searchGoal) < 5) {
-            searchGoal = searchGoal == Turret.MAX_ANGLE_DEG ? Turret.MIN_ANGLE_DEG : Turret.MAX_ANGLE_DEG;
-        }
-        goalAngle = searchGoal;
-        goalVel = 0;
-    }
-
-    public boolean isSearching() {
-        return searching;
     }
 
     /**
@@ -291,7 +285,7 @@ public class TurretSubsystem extends SubsystemBase {
      */
     public void followTag() {
         if (!Turret.FOLLOW_WITH_GYRO || Double.isNaN(tagFieldDeg)) return;
-        searching = false;
+        stopped = false;
         double fieldDir = tagFieldDeg;
         if (!Double.isNaN(tagX)) {
             // we know where it is: point at it from where we are now (accounts for driving, not just turning)
@@ -301,7 +295,7 @@ public class TurretSubsystem extends SubsystemBase {
             fieldDir = Math.toDegrees(Math.atan2(tagY - camY, tagX - camX));
         }
         double bearing = fieldDir - headingDeg(); // relative to the robot
-        goalAngle = wrapToReachable(Turret.FORWARD_ANGLE_DEG + toAngleChange(bearing));
+        setGoal(wrapToReachable(Turret.FORWARD_ANGLE_DEG + toAngleChange(bearing)));
         // the robot turning moves the goal the other way. Parked at a stop it isn't moving
         boolean atStop = goalAngle <= Turret.MIN_ANGLE_DEG || goalAngle >= Turret.MAX_ANGLE_DEG;
         goalVel = atStop ? 0 : toAngleChange(-headingRate);
@@ -365,6 +359,21 @@ public class TurretSubsystem extends SubsystemBase {
         aimAtAngle(Turret.FORWARD_ANGLE_DEG);
     }
 
+    /**
+     * Which way the turret points relative to the robot: 0 straight ahead, positive to the left
+     * (counterclockwise), negative to the right. What ShotTuner shows and the autos' setpoints use
+     */
+    public double getRobotRelativeDeg() {
+        return turretBearing(getAngle());
+    }
+
+    /**
+     * Go to a robot relative angle (0 straight ahead, positive left) and hold it there
+     */
+    public void aimAtRobotRelative(double deg) {
+        aimAtAngle(Turret.FORWARD_ANGLE_DEG + toAngleChange(deg));
+    }
+
     public void holdCurrentAngle() {
         aimAtAngle(getAngle());
     }
@@ -378,7 +387,7 @@ public class TurretSubsystem extends SubsystemBase {
     }
 
     public boolean isReadyToShoot() {
-        return Math.abs(goalAngle - getAngle()) <= Turret.SHOOT_TOLERANCE_DEG;
+        return Math.abs(goalAngle - getAngle()) <= shootToleranceDeg;
     }
 
     /**
@@ -401,8 +410,40 @@ public class TurretSubsystem extends SubsystemBase {
         return goalAngle;
     }
 
+    /**
+     * Lost the tag: stop where it is (power off). Mid swing-around it finishes the swing first, then stops
+     */
+    public void lostTag() {
+        if (!wrapping) stopped = true;
+    }
+
+    /**
+     * Within this of its target counts as aimed (default Turret.SHOOT_TOLERANCE_DEG)
+     */
+    public void setShootTolerance(double deg) {
+        shootToleranceDeg = deg;
+    }
+
+    /**
+     * Stopped because it lost the tag
+     */
+    public boolean isStopped() {
+        return stopped;
+    }
+
+    private void setGoal(double angleDeg) {
+        // a jump of more than half a turn is a swing around past the stops
+        if (Math.abs(angleDeg - goalAngle) > 180) wrapping = true;
+        goalAngle = angleDeg;
+    }
+
+    public void stop() {
+        if (turretMotor != null) turretMotor.setPower(0);
+    }
+
     public void telemetrize(Telemetry telemetry) {
         if (yawEncoder != null) telemetry.addData("Turret encoder (V)", "%.3f", yawEncoder.getVoltage());
+        telemetry.addData("Turret robot relative (deg)", "%.1f  (0 ahead, + left)", getRobotRelativeDeg());
         telemetry.addData("Turret angle (deg)", "%.1f", getAngle());
         telemetry.addData("Turret goal / setpoint (deg)", "%.1f / %.1f", goalAngle, setpoint);
         telemetry.addData("Turret power", "%.2f%s", power, settled ? "  (settled)" : "");
@@ -410,11 +451,11 @@ public class TurretSubsystem extends SubsystemBase {
                 motorVelocity, analogVelocity,
                 !Turret.D_FROM_MOTOR_ENCODER ? "  (D uses analog)"
                         : motorEncoderSeen ? "  (D uses motor)" : "  (motor encoder not seen yet, D uses analog)");
-        telemetry.addData("Turret tracking", searching ? "SEARCHING" : !Turret.FOLLOW_WITH_GYRO ? "camera only"
+        telemetry.addData("Turret tracking", stopped ? "LOST, stopped" : wrapping ? "swinging around"
+                : !Turret.FOLLOW_WITH_GYRO ? "camera only"
                 : !knowsWhereTagIs() ? "camera + gyro (no tag seen yet)"
                 : !Double.isNaN(tagX) ? String.format("camera + gyro + odometry (tag at %.0f, %.0f)", tagX, tagY)
                 : "camera + gyro");
-        telemetry.addData("Turret searching", searching);
         telemetry.addData("Robot heading (deg)", "%.1f  (turn left, it should go UP)", headingDeg());
         if (!Turret.ENABLED) telemetry.addData("Turret", "DISABLED in RobotConstants");
         if (getFault() != null) telemetry.addData("TURRET OFF", getFault());

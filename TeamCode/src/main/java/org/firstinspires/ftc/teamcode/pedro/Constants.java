@@ -25,7 +25,6 @@ import org.firstinspires.ftc.robotcore.external.navigation.DistanceUnit;
  */
 public class Constants {
 
-    // TODO: replace with Mecanum Tuner output
     public static MecanumConfig drivetrainConfig = new MecanumConfig(c -> {
         c.frontLeftName.set("frontLeft");
         c.frontRightName.set("frontRight");
@@ -42,39 +41,39 @@ public class Constants {
         c.name.set("otos");
         c.linearScalar.set(1.0);
         c.angularScalar.set(1.0);
-        c.offset.set(new Pose(-3.641732, 1.10236));
+        c.offset.set(new Pose(-3.641732, 1.10236, Math.PI)); // sensor is mounted backwards (180 deg)
         c.linearUnit.set(DistanceUnit.INCH);
     });
 
-    // TODO: replace with Foresight Tuner output
     public static ForesightConfig foresightConfig = new ForesightConfig(
             c -> {
-                Controller primaryTranslationalForward = Controller.proportional(0.1);
-                Controller secondaryTranslationalForward = Controller.proportional(0.05);
-                Controller primaryTranslationalLateral = Controller.proportional(0.1);
-                Controller secondaryTranslationalLateral = Controller.proportional(0.05);
+                Controller primaryTranslationalForward = Controller.proportional(0.22618473963869962);
+                Controller secondaryTranslationalForward = Controller.proportional(0.0835692175289467);
+                Controller primaryTranslationalLateral = Controller.proportional(0.326809145170237);
+                Controller secondaryTranslationalLateral = Controller.proportional(0.12074724663921484);
 
                 c.forwardTranslational.set(Controller.piecewise(secondaryTranslationalForward).put(2.5, primaryTranslationalForward));
                 c.strafeTranslational.set(Controller.piecewise(secondaryTranslationalLateral).put(2.5, primaryTranslationalLateral));
 
-                c.coast.set(Controller.proportionalFeedforward(0.01));
-                c.brake.set(Controller.proportionalFeedforward(0.01));
+                c.coast.set(Controller.proportionalFeedforward(0.02167530562935605));
+                c.brake.set(Controller.proportionalFeedforward(0.018424009784952643));
 
-                c.headingFeedback.set(Controller.proportional(1.0));
-                c.headingBrakeCoefficients.set(Vector2D.cartesian(0.0, 0.0));
+                c.headingFeedback.set(Controller.proportional(2.08412630421652));
+                c.headingBrakeCoefficients.set(Vector2D.cartesian(0.07471958546026071, 4.326567909445501E-4));
 
-                c.linearBrakeCoefficients.set(Matrix.diag(0.0, 0.0));
-                c.quadraticBrakeCoefficients.set(Matrix.diag(0.0, 0.0));
+                c.linearBrakeCoefficients.set(Matrix.diag(0.06429666538487462, 0.04551154849903275));
+                c.quadraticBrakeCoefficients.set(Matrix.diag(0.0014765396786556306, 0.00202553467868767));
 
-                c.maxAchievableForwardVelocity.set(60.0);
-                c.maxAchievableStrafeVelocity.set(50.0);
-                c.naturalForwardDeceleration.set(50.0);
-                c.naturalStrafeDeceleration.set(50.0);
+                c.maxAchievableForwardVelocity.set(47.85670322868221);
+                c.maxAchievableStrafeVelocity.set(38.35934658211307);
+                c.naturalForwardDeceleration.set(31.92426340011165);
+                c.naturalStrafeDeceleration.set(68.0405339569674);
             }
     );
 
     public static Drivetrain createDrivetrain(HardwareMap hardwareMap) {
-        return new Mecanum(hardwareMap, drivetrainConfig);
+        // scaled by battery voltage so paths run the same on any battery
+        return new VoltageCompensatedDrivetrain(hardwareMap, new Mecanum(hardwareMap, drivetrainConfig));
     }
 
     public static Localizer createLocalizer(HardwareMap hardwareMap) {

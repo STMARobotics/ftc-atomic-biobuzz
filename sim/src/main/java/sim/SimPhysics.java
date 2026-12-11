@@ -159,7 +159,7 @@ public final class SimPhysics {
     }
 
     static double ticksPerRev(String name) {
-        if (name.equals(HardwareNames.FLYWHEEL_MOTOR) || name.equals(HardwareNames.FLYWHEEL_MOTOR_2)) return 28;
+        if (name.equals(HardwareNames.FLYWHEEL_MOTOR) || name.equals(HardwareNames.FEEDER_MOTOR)) return 28;
         return 537.7;
     }
 
@@ -223,7 +223,7 @@ public final class SimPhysics {
 
         // flywheel, both motors on one shaft. if they fight (direction bug) it doesn't spin
         SimMotor fly1 = world.motor(HardwareNames.FLYWHEEL_MOTOR);
-        SimMotor fly2 = world.motor(HardwareNames.FLYWHEEL_MOTOR_2);
+        SimMotor fly2 = world.motor(HardwareNames.FEEDER_MOTOR);
         double flyPower = (fly1.mechanismPower() + fly2.mechanismPower()) / 2;
         double flyTarget = FLYWHEEL_TOP_RPM * flyPower * batteryVolts / 12.6;
         flywheelRpm += (flyTarget - flywheelRpm) * (1 - Math.exp(-dt / FLYWHEEL_TAU));
@@ -468,11 +468,6 @@ public final class SimPhysics {
             double facing = -(toY * normalY + toZ * normalZ) / range;
             if (range > CAMERA_MAX_RANGE || facing < TAG_FACING_MIN) continue;
 
-            double flat = Math.hypot(toX, toY);
-            double tx = Math.toDegrees(wrap(aim - Math.atan2(toY, toX))); // right of center is positive
-            double ty = Math.toDegrees(Math.atan2(toZ, flat) - tilt);
-            if (Math.abs(tx) > CAMERA_HALF_FOV_X || Math.abs(ty) > CAMERA_HALF_FOV_Y) continue;
-
             double area = 100 * (3.25 * 3.25 * facing) / (range * range);
             // where it is in the Limelight's 3D camera space (meters: x right, y down, z out of the lens)
             double fx = Math.cos(aim), fy = Math.sin(aim); // camera's forward, flat
@@ -481,6 +476,12 @@ public final class SimPhysics {
             double csX = (toX * rx + toY * ry) / IN_PER_M;
             double csZ = (ahead * Math.cos(tilt) + toZ * Math.sin(tilt)) / IN_PER_M;
             double csY = (ahead * Math.sin(tilt) - toZ * Math.cos(tilt)) / IN_PER_M;
+            if (csZ <= 0) continue; // behind the lens
+            // tx / ty like a real Limelight: angles in the (tilted) picture, atan(x/z) and atan(up/z). Not the
+            // bearing along the floor, with the camera tilted up those differ by ~20% for tags above the crosshair
+            double tx = Math.toDegrees(Math.atan(csX / csZ)); // right of center is positive
+            double ty = Math.toDegrees(Math.atan(-csY / csZ));
+            if (Math.abs(tx) > CAMERA_HALF_FOV_X || Math.abs(ty) > CAMERA_HALF_FOV_Y) continue;
             seen.add(new double[]{tag[4] + n, tx, ty, area, csX, csY, csZ});
         }
         seen.sort((a, b) -> Double.compare(b[3], a[3]));

@@ -84,9 +84,7 @@ final class SimSettings {
         slider(AIM, "Aim needed to shoot (deg)", "How close the turret has to be before the gate opens", Turret.class, "SHOOT_TOLERANCE_DEG", 0.5, 15, 0.5);
         slider(AIM, "Shoot anyway after (ms)", "RT with no tag in view", Shooter.class, "AIM_WAIT_MS", 0, 10000, 250);
 
-        toggle(SEARCH, "Search when it loses the tag", "Sweeps the turret stop to stop", Turret.class, "SEARCH_FOR_TAGS");
-        slider(SEARCH, "Sweep speed (deg/s)", "Too fast blurs the tags on a real camera", Turret.class, "SEARCH_DEG_PER_SEC", 30, 400, 10);
-        slider(SEARCH, "Wait before searching (s)", "", Turret.class, "SEARCH_AFTER_SEC", 0, 3, 0.05);
+        slider(SEARCH, "Stop after losing the tag (s)", "Short dropouts keep tracking", Turret.class, "LOST_AFTER_SEC", 0, 2, 0.05);
         toggle(SEARCH, "Remember where the tag is", "Off: only which way it was, wrong once you drive", Turret.class, "REMEMBER_TAG_POSITION");
 
         simToggle(CAMERA, "Pipelines", "Sim only. On: blue pipeline (0) only sees blue tags, red (1) only red. Off: sees every tag",

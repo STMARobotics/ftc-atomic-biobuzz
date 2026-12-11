@@ -12,6 +12,8 @@ import org.firstinspires.ftc.teamcode.RobotConstants.Shooter;
 import org.firstinspires.ftc.teamcode.Subsystems.IntakeSubsystem;
 import org.firstinspires.ftc.teamcode.Subsystems.ShooterGateSubsystem;
 import org.firstinspires.ftc.teamcode.Subsystems.ShooterSubsystem;
+import org.firstinspires.ftc.teamcode.Commands.AimCommand;
+import org.firstinspires.ftc.teamcode.Commands.ShootCommand;
 import org.firstinspires.ftc.teamcode.util.Alliance;
 import org.firstinspires.ftc.teamcode.util.ShotLookupTable;
 import org.firstinspires.ftc.teamcode.util.PoseStorage;
@@ -26,7 +28,7 @@ import org.firstinspires.ftc.teamcode.util.PoseStorage;
  * No tag in view: it falls back to the hand-set distance (right bumper / back) and says so.
  *
  * Controls (gamepad 1):
- *   right trigger  shoot (spins up, gate opens once the flywheel is at speed, wheels feed)
+ *   right trigger  shoot: the same ShootCommand as ChunkMode and auto (gate only open within the deadband)
  *   left trigger   intake
  *   left bumper    outtake
  *   dpad up/down   rpm +/- 50
@@ -34,6 +36,10 @@ import org.firstinspires.ftc.teamcode.util.PoseStorage;
  *   Y / A          pollen hood +/- 0.02
  *   X / B          nectar hood +/- 0.02
  *   right bumper   hand-set distance + 6 in, back resets it to 24 (only used with no tag in view)
+ *   right stick X  turn the turret by hand (camera aim off), right stick button: camera aim back on
+ *
+ * Autos: park on the auto's shooting spot, get the shots going in, copy the "Auto shot" line into the auto
+ * (new Shot(turret, rpm, pollen, nectar)). The turret number is robot relative: 0 straight ahead, + left.
  *
  * Flywheel gains (gamepad 2), copy them into Shooter.kS, kV and kP when it holds speed:
  *   dpad up/down    kV +/- 0.000005
@@ -48,6 +54,7 @@ import org.firstinspires.ftc.teamcode.util.PoseStorage;
 public class ShotTuner extends LinearOpMode {
 
     private static final double TRIGGER_THRESHOLD = 0.1;
+    private double rpm = Shooter.SHOOT_RPM; // hand-set, the shoot command reads it every loop
     private static final double HOOD_STEP = 0.02;
 
     @Override
@@ -60,14 +67,20 @@ public class ShotTuner extends LinearOpMode {
         GamepadEx gamepad = new GamepadEx(gamepad1);
         GamepadEx gainPad = new GamepadEx(gamepad2);
 
-        double rpm = Shooter.SHOOT_RPM;
         double pollen = 0.5;
         double nectar = 0.5;
         double distance = 24;
         double lowestRPM = 0; // how far the flywheel dips while feeding, lower = worse recovery
         boolean wasShooting = false;
+        boolean cameraAim = true; // false once the turret's been moved by hand
+        // the exact same shooting and aiming as ChunkMode and the autos, only the rpm and hoods are hand-set
+        ShootCommand shoot = robot.shootCommand(() -> true, () -> rpm);
+        AimCommand aim = robot.aimCommand(() -> true);
+
+        intake.stowNow();
 
         while (opModeInInit()) {
+            intake.stowNow();
             if (gamepad1.b) PoseStorage.pickAlliance(Alliance.RED);
             if (gamepad1.x) PoseStorage.pickAlliance(Alliance.BLUE);
             Alliance picked = PoseStorage.pickedAlliance();
@@ -76,6 +89,7 @@ public class ShotTuner extends LinearOpMode {
             telemetry.update();
         }
         if (isStopRequested()) return;
+        boolean wasInit = true;
 
         while (opModeIsActive()) {
             gamepad.readButtons();
@@ -109,47 +123,49 @@ public class ShotTuner extends LinearOpMode {
             nectar = Range.clip(nectar, 0, 1);
             robot.hood.setPositions(pollen, nectar);
 
+            double turretStick = gamepad.getRightX();
+            if (Math.abs(turretStick) > 0.15) {
+                cameraAim = false;
+                robot.turret.nudgeClockwise(turretStick * 0.75); // up to 0.75 deg per loop, right stick right = right
+            }
+            if (gamepad.wasJustPressed(GamepadKeys.Button.RIGHT_STICK_BUTTON)) cameraAim = true;
+
             if (gamepad.wasJustPressed(GamepadKeys.Button.RIGHT_BUMPER)) distance += 6;
             if (gamepad.wasJustPressed(GamepadKeys.Button.BACK)) distance = 24;
 
-            // same logic as ShootCommand
             boolean shooting = gamepad.getTrigger(GamepadKeys.Trigger.RIGHT_TRIGGER) > TRIGGER_THRESHOLD;
-            if (shooting) {
-                shooter.setRPM(rpm);
-                if (!wasShooting) {
-                    lowestRPM = rpm;
-                    shooter.resetShotCount();
-                }
-                if (shooter.getRPM() >= rpm - Shooter.GATE_OPEN_MARGIN_RPM) gate.open();
-                // sagged too far: close until it's back, same as ShootCommand
-                if (Shooter.GATE_CLOSE_BELOW_RPM > 0 && shooter.getRPM() < rpm - Shooter.GATE_CLOSE_BELOW_RPM) gate.close();
-                if (gate.isOpen()) lowestRPM = Math.min(lowestRPM, shooter.getRPM());
-            } else {
-                shooter.stop();
-                gate.close();
+            if (shooting && !wasShooting) {
+                lowestRPM = rpm;
+                shoot.initialize();
             }
+            if (!shooting && wasShooting) shoot.end(false);
             wasShooting = shooting;
 
-            intake.setFeeding(gate.isOpen());
-            shooter.setCountingShots(gate.isOpen());
             intake.setIntaking(gamepad.getTrigger(GamepadKeys.Trigger.LEFT_TRIGGER) > TRIGGER_THRESHOLD);
             intake.setOuttaking(gamepad.getButton(GamepadKeys.Button.LEFT_BUMPER));
 
-            // no scheduler here, so run the subsystems ourselves. Turret aims like AimCommand (no searching)
+            // no scheduler here, so do what it does: subsystems first, then the commands
             robot.drive.periodic();
             robot.limelight.periodic();
-            if (robot.limelight.hasTarget() && robot.limelight.isNewFrame()) {
-                robot.turret.sawTag(robot.limelight.getXOffset(), robot.limelight.getLatencyMs(),
-                        robot.limelight.getDistance());
-            }
-            robot.turret.followTag();
             robot.turret.periodic();
             shooter.periodic();
+            gate.periodic();
             intake.periodic();
+            if (wasInit) {
+                aim.initialize();
+                wasInit = false;
+            }
+            if (cameraAim) aim.execute();
+            if (shooting) shoot.execute();
+            if (gate.isOpen()) lowestRPM = Math.min(lowestRPM, shooter.getRPM());
 
             boolean fromCamera = robot.limelight.isShotDistanceFromCamera();
             double tableDistance = fromCamera ? robot.limelight.getShotDistance() : distance;
 
+            telemetry.addLine(String.format("Auto shot: new Shot(%.1f, %.0f, %.2f, %.2f)",
+                    robot.turret.getRobotRelativeDeg(), rpm, pollen, nectar));
+            telemetry.addData("Turret robot relative (deg)", "%.1f  (0 ahead, + left)  %s",
+                    robot.turret.getRobotRelativeDeg(), cameraAim ? "camera aiming" : "BY HAND (stick button: camera)");
             telemetry.addData("Distance (in)", fromCamera ? "%.1f from the camera" : "%.0f HAND-SET, no tag in view",
                     tableDistance);
             telemetry.addData("Turret on target", robot.turret.isReadyToShoot());

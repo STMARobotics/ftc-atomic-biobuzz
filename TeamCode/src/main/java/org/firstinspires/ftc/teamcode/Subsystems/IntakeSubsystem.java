@@ -39,10 +39,11 @@ public class IntakeSubsystem extends SubsystemBase {
     private boolean intakeRequested = false;
     private boolean feedRequested = false;
     private boolean outtakeRequested = false;
-    private boolean unjamRequested = false;
     private boolean flowerRequested = false;
+    private boolean shootRequested = false; // intake has to be down to feed the shooter
 
     private double wheelPower = 0; // ramped power the motor is actually getting
+    private double feedSpeed = 1; // fraction of FEED_POWER while feeding the shooter (auto slows it down)
     private long lastNanos = 0;
 
     private boolean pivotDown = false;
@@ -67,7 +68,7 @@ public class IntakeSubsystem extends SubsystemBase {
             // TUNE: flip this until the wheels pull balls in
             wheelMotor.setDirection(DcMotorSimple.Direction.REVERSE);
         }
-        // no servo positions here, nothing can move in teleop init. Auto calls stowNow() itself
+        // no servo positions here, the OpModes call stowNow() in init
     }
 
     @Override
@@ -77,7 +78,8 @@ public class IntakeSubsystem extends SubsystemBase {
         lastNanos = now;
 
         // pivot
-        boolean wantDown = intakeRequested || (Flower.ENABLED && flowerRequested);
+        boolean wantDown = intakeRequested || shootRequested || feedRequested
+                || (Flower.ENABLED && flowerRequested);
         if (wantDown && !pivotDown) pivotDownSinceNanos = now;
         pivotDown = wantDown;
         writePivot(pivotDown ? IntakePivot.DEPLOYED : IntakePivot.FULLY_STOWED);
@@ -90,13 +92,12 @@ public class IntakeSubsystem extends SubsystemBase {
         // wheels
         double target;
         if (outtakeRequested) target = IntakeWheels.OUTTAKE_POWER;
-        else if (unjamRequested) target = IntakeWheels.UNJAM_POWER;
-        else if (feedRequested) target = IntakeWheels.FEED_POWER;
+        else if (feedRequested) target = IntakeWheels.FEED_POWER * feedSpeed;
         else if (intakeRequested) target = IntakeWheels.INTAKE_POWER;
         else target = 0;
 
         // only speeding up is ramped (that's the current spike). Stopping, slowing down and
-        // reversing are instant, otherwise a quick unjam pulse would never actually reverse
+        // reversing are instant
         if (target == 0 || Math.signum(target) != Math.signum(wheelPower)) wheelPower = 0;
         if (Math.abs(target) <= Math.abs(wheelPower)) {
             wheelPower = target;
@@ -116,15 +117,31 @@ public class IntakeSubsystem extends SubsystemBase {
         feedRequested = on;
     }
 
+    /**
+     * How fast balls get pushed into the shooter, as a fraction of FEED_POWER. 1 = full (teleop). Slower
+     * spaces the balls out so the flywheel's back at speed for each one
+     */
+    public void setFeedSpeed(double fraction) {
+        feedSpeed = Range.clip(fraction, 0, 1);
+    }
+
     public void setOuttaking(boolean on) {
         outtakeRequested = on;
     }
 
     /**
-     * ShootCommand pulses this to back a stuck ball out, beats feeding but not the driver's outtake
+     * ShootCommand holds this the whole time it's shooting: pivot down, so balls can feed
      */
-    public void setUnjamming(boolean on) {
-        unjamRequested = on;
+    public void setShooting(boolean on) {
+        shootRequested = on;
+    }
+
+    /**
+     * Pivot is down and has had time to get there (or there's no pivot servo), safe to feed
+     */
+    public boolean isPivotThere() {
+        if (pivotServo == null) return true;
+        return pivotDown && (System.nanoTime() - pivotDownSinceNanos) / 1e6 >= IntakePivot.TRAVEL_MS;
     }
 
     public void setFlowerWanted(boolean on) {
@@ -142,15 +159,19 @@ public class IntakeSubsystem extends SubsystemBase {
         intakeRequested = false;
         feedRequested = false;
         outtakeRequested = false;
-        unjamRequested = false;
         flowerRequested = false;
+        shootRequested = false;
     }
 
     /**
-     * Moves the pivot to fully stowed right now, for auto init only (teleop init can't move).
+     * Moves the pivot (and flower) to stowed right now. Every OpMode calls this every init loop: it always
+     * resends, so a servo that dropped out or wasn't powered yet still gets it
      */
     public void stowNow() {
+        writtenPivot = Double.NaN;
+        writtenFlower = Double.NaN;
         writePivot(IntakePivot.FULLY_STOWED);
+        writeFlower(Flower.STOWED);
     }
 
     public boolean isPivotDown() {
@@ -185,7 +206,8 @@ public class IntakeSubsystem extends SubsystemBase {
     }
 
     public void telemetrize(Telemetry telemetry) {
-        telemetry.addData("Intake pivot", pivotDown ? "down" : "stowed");
+        telemetry.addData("Intake pivot", "%s (servo %s)", pivotDown ? "down" : "stowed",
+                pivotServo == null ? "MISSING" : String.format("%.2f", pivotServo.getPosition()));
         telemetry.addData("Intake power", "%.2f", wheelPower);
         telemetry.addData("Intake RPM", "%.0f", getWheelRPM());
         if (Debug.EXTRA_TELEMETRY && wheelMotor != null) {

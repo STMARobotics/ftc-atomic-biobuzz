@@ -26,9 +26,10 @@ import java.util.List;
  * (FTC SDK AprilTagGameDatabase.getBioBuzzTagLibrary). Row IDs: 30-33, 34-37, 38-41, 42-45. The Cell opening is
  * straight up and out from the middle of the row, so aiming the turret at the row's middle aims at the Cell.
  *
- * The Limelight gives each tag's 3D position (turn full 3D on in both pipelines). Since we know where each tag
- * sits in its row, any one tag in view is enough to find the middle: no averaging of whatever happens to be
- * visible, so tags dropping in and out don't move the aim.
+ * Aim comes from the tags' 2D angles (tx), since we know where each tag sits in its row the middle can be
+ * read off from any of them, so tags dropping in and out don't move the aim. The 3D boxes are only used for
+ * distance, median filtered: small tags seen head on flip their 3D box front to back now and then
+ * (AprilTag pose ambiguity) and that mustn't move the aim or the shot.
  *
  * Each alliance has its own pipeline: blue Limelight.BLUE_PIPELINE, red Limelight.RED_PIPELINE.
  */
@@ -52,8 +53,16 @@ public class LimelightSubsystem extends SubsystemBase {
     private double centerTx = 0, centerTy = 0;
     private double distance = Double.NaN;
     private String centerFrom = "";
-    // +1 or -1: whether higher IDs in a row are to the camera's right. Found from any two tags far enough apart
-    private double rowSign = 1;
+    // how many degrees the row spans per inch, times the distance: carries which way the IDs run and how
+    // angled we see the row, so one tag alone can be shifted to the middle. Learned whenever 2+ tags are in view.
+    // Starts as square on with higher IDs to the right
+    private double rowDegTimesDistance = Math.toDegrees(1);
+    // the last few frames' distances: the median throws out a frame where a tag's 3D flipped
+    private static final int DISTANCE_FRAMES = 5;
+    private static final double DISTANCE_MAX_AGE_SEC = 0.5;
+    private final double[] recentDistance = new double[DISTANCE_FRAMES];
+    private final long[] recentDistanceNanos = new long[DISTANCE_FRAMES];
+    private int recentNext = 0;
 
     // the distance the shot table is looked up with: smoothed, and held for a moment when the tag drops out
     private double shotDistance = Double.NaN;
@@ -134,77 +143,99 @@ public class LimelightSubsystem extends SubsystemBase {
         int n = tags.size();
         tagsUsed = n;
 
-        // 3D positions in inches: x right of the camera, ahead along the floor (the camera's tilt taken out).
-        // Limelight camera space is x right, y down, z out of the lens
+        double[] tx = new double[n], off = new double[n];
+        double tySum = 0;
+        List<Double> tagDistances = new ArrayList<>();
         double tilt = Math.toRadians(Limelight.CAMERA_ANGLE_DEG);
-        double[] x = new double[n], ahead = new double[n], off = new double[n];
-        double tySum = 0, txSum = 0;
-        boolean has3d = true;
         for (int i = 0; i < n; i++) {
             LLResultTypes.FiducialResult tag = tags.get(i);
+            // tx is an angle in the tilted camera's picture. The turret turns about a vertical axis, so turn it
+            // into a bearing along the floor: with the camera tilted up and the tags above the crosshair the
+            // picture angle is ~20% smaller than the real turn, and the turret would undershoot every correction
+            double tanX = Math.tan(Math.toRadians(tag.getTargetXDegrees()));
+            double tanY = Math.tan(Math.toRadians(tag.getTargetYDegrees()));
+            tx[i] = Math.toDegrees(Math.atan2(tanX, Math.cos(tilt) - tanY * Math.sin(tilt)));
             off[i] = ROW_OFFSET_IN[(tag.getFiducialId() - FIRST_ID) % 4];
             tySum += tag.getTargetYDegrees();
-            txSum += tag.getTargetXDegrees();
+            // 3D only for distance. Limelight camera space is x right, y down, z out of the lens; the tilt is
+            // taken out so it's along the floor. All zeros means the pipeline isn't doing 3D
             Pose3D pose = tag.getTargetPoseCameraSpace();
             Position p = pose == null ? null : pose.getPosition().toUnit(DistanceUnit.INCH);
-            if (p == null || Math.abs(p.x) + Math.abs(p.y) + Math.abs(p.z) < 1e-6) {
-                has3d = false; // all zeros: the pipeline isn't doing 3D
-                continue;
+            if (p != null && Math.abs(p.x) + Math.abs(p.y) + Math.abs(p.z) > 1e-6) {
+                double ahead = p.z * Math.cos(tilt) + p.y * Math.sin(tilt);
+                tagDistances.add(Math.hypot(p.x, ahead));
             }
-            x[i] = p.x;
-            ahead[i] = p.z * Math.cos(tilt) + p.y * Math.sin(tilt);
         }
         centerTy = tySum / n;
         hasTarget = true;
 
-        if (!has3d) {
-            centerTx = txSum / n;
-            centerFrom = "NO 3D (turn on full 3D in the pipeline), middle of what's in view";
-            return;
+        // distance: the median tag this frame (one tag's 3D flipping front to back can't drag it), then the
+        // median of the last few frames (a whole frame flipping can't either)
+        if (!tagDistances.isEmpty()) {
+            distance = median(tagDistances);
+            if (newFrame) {
+                recentDistance[recentNext] = distance;
+                recentDistanceNanos[recentNext] = System.nanoTime();
+                recentNext = (recentNext + 1) % DISTANCE_FRAMES;
+            }
+            distance = recentMedianDistance(distance);
         }
 
-        // which way the row runs, as a unit vector (x, ahead). Exact from the two tags furthest apart
+        // aim: from the tags' 2D angles only. Where a tag is in the picture doesn't flip like its 3D box does.
+        // Two or more tags teach how many degrees the row spans (and which way the IDs run); each tag is then
+        // shifted by its place in the row to the middle
         int a = -1, b = -1;
         for (int i = 0; i < n; i++) {
             for (int j = 0; j < n; j++) {
-                if (off[j] - off[i] > 4 && (a < 0 || off[j] - off[i] > off[b] - off[a])) {
+                if (off[j] - off[i] > 3 && (a < 0 || off[j] - off[i] > off[b] - off[a])) {
                     a = i;
                     b = j;
                 }
             }
         }
-        double mx = 0, mf = 0;
-        for (int i = 0; i < n; i++) {
-            mx += x[i] / n;
-            mf += ahead[i] / n;
-        }
-        // square on to where we're looking, pointing right
-        double faceLen = Math.hypot(mx, mf);
-        double faceX = mf / faceLen, faceF = -mx / faceLen;
-        double ex, ef;
+        double d = !Double.isNaN(distance) ? distance
+                : !Double.isNaN(shotDistance) ? shotDistance : Shooter.FIXED_DISTANCE_IN;
         if (a >= 0) {
-            ex = (x[b] - x[a]) / (off[b] - off[a]);
-            ef = (ahead[b] - ahead[a]) / (off[b] - off[a]);
-            double len = Math.hypot(ex, ef);
-            ex /= len;
-            ef /= len;
-            rowSign = ex * faceX + ef * faceF >= 0 ? 1 : -1; // remember which way the IDs run
-            centerFrom = "3D from " + n + " tag" + (n == 1 ? "" : "s");
-        } else {
-            // tags too close together to tell how the row is angled: assume it's square on to us.
-            // About 1 deg off at 30 deg to the side
-            ex = faceX * rowSign;
-            ef = faceF * rowSign;
-            centerFrom = "3D from " + n + " tag" + (n == 1 ? "" : "s") + " (assuming square on)";
+            double mo = 0, mt = 0;
+            for (int i = 0; i < n; i++) {
+                mo += off[i] / n;
+                mt += tx[i] / n;
+            }
+            double sxy = 0, sxx = 0;
+            for (int i = 0; i < n; i++) {
+                sxy += (off[i] - mo) * (tx[i] - mt);
+                sxx += (off[i] - mo) * (off[i] - mo);
+            }
+            double slope = sxy / sxx; // deg per inch along the row
+            // learn it slowly: one frame's slope from two neighbouring tags is noisy, and extrapolating a noisy
+            // line out to the middle is what made the aim (and the turret) shake
+            rowDegTimesDistance += (slope * d - rowDegTimesDistance) * 0.2;
         }
+        // every tag shifted to the middle by the learned row slope, averaged. Seeing all 4 that's just their
+        // average (noise halves), and which ones are in view doesn't matter
+        double sum = 0;
+        for (int i = 0; i < n; i++) sum += tx[i] - off[i] * rowDegTimesDistance / d;
+        centerTx = sum / n;
+        centerFrom = "2D from " + n + " tag" + (n == 1 ? "" : "s");
+        if (tagDistances.isEmpty()) centerFrom += ", NO 3D distance (turn on full 3D in the pipeline)";
+    }
 
-        double cx = 0, cf = 0;
-        for (int i = 0; i < n; i++) {
-            cx += (x[i] - off[i] * ex) / n;
-            cf += (ahead[i] - off[i] * ef) / n;
+    private double recentMedianDistance(double fallback) {
+        List<Double> recent = new ArrayList<>();
+        long now = System.nanoTime();
+        for (int i = 0; i < DISTANCE_FRAMES; i++) {
+            if (recentDistanceNanos[i] != 0 && (now - recentDistanceNanos[i]) / 1e9 <= DISTANCE_MAX_AGE_SEC) {
+                recent.add(recentDistance[i]);
+            }
         }
-        centerTx = Math.toDegrees(Math.atan2(cx, cf));
-        distance = Math.hypot(cx, cf);
+        return recent.isEmpty() ? fallback : median(recent);
+    }
+
+    private static double median(List<Double> values) {
+        List<Double> sorted = new ArrayList<>(values);
+        java.util.Collections.sort(sorted);
+        int m = sorted.size() / 2;
+        return sorted.size() % 2 == 1 ? sorted.get(m) : (sorted.get(m - 1) + sorted.get(m)) / 2;
     }
 
     /**
@@ -276,7 +307,8 @@ public class LimelightSubsystem extends SubsystemBase {
     }
 
     /**
-     * Degrees to the middle of the row, positive is right. 0 if there's no target
+     * Degrees to the middle of the row along the floor (what the turret has to turn), positive is right.
+     * 0 if there's no target
      */
     public double getXOffset() {
         return hasTarget() ? centerTx : 0.0;

@@ -106,9 +106,7 @@ public class ChunkMode extends RobotOpMode {
         );
         robot.drive.setDefaultCommand(driveCommand);
 
-        robot.turret.setDefaultCommand(new AimCommand(robot.turret, robot.limelight, () -> autoAimEnabled,
-                // no sweeping mid-shot: gate open, or closed for a moment while the flywheel recovers
-                () -> !robot.gate.isOpen() && shootCommand.getStatus() != ShootCommand.Status.RECOVERING));
+        robot.turret.setDefaultCommand(robot.aimCommand(() -> autoAimEnabled));
 
         // gate: closed unless the override is on, ShootCommand takes it over while shooting
         robot.gate.setDefaultCommand(new RunCommand(() -> {
@@ -118,12 +116,7 @@ public class ChunkMode extends RobotOpMode {
 
         // hoods follow the table from the first loop after START. Whole percents only, so camera noise
         // doesn't have the servos twitching
-        robot.hood.setDefaultCommand(new RunCommand(() -> {
-            ShotLookupTable.Setting shot = Shooter.SHOT_TABLE.get(shotDistance());
-            robot.hood.setPositions(
-                    Math.round((shot.pollenHood + pollenTrim) * 100) / 100.0,
-                    Math.round((shot.nectarHood + nectarTrim) * 100) / 100.0);
-        }, robot.hood));
+        robot.hood.setDefaultCommand(new RunCommand(() -> robot.hoodsFromTable(pollenTrim, nectarTrim), robot.hood));
 
         // Telemetry + driver feedback, every loop
         schedule(new RunCommand(() -> {
@@ -131,9 +124,6 @@ public class ChunkMode extends RobotOpMode {
             List<String> faults = robot.faults();
             telemetry.addData("STATUS", faults.isEmpty() ? "OK" : faults.toString());
             telemetry.addData("Shooter", shootCommand.getStatus());
-            if (shootCommand.getPauses() > 0) {
-                telemetry.addData("Gate paused for low rpm", "%dx this shot", shootCommand.getPauses());
-            }
             telemetry.addData("Loop (ms)", "%.1f%s", loopMs, loopMs > 40 ? "  SLOW" : "");
             telemetry.addData("Gate override", gateOverride);
             telemetry.addData("Auto aim", autoAimEnabled);
@@ -164,11 +154,9 @@ public class ChunkMode extends RobotOpMode {
     private void rumbleOnShooterChanges() {
         ShootCommand.Status status = shootCommand.getStatus();
         if (status != lastShootStatus) {
-            boolean nowShooting = status == ShootCommand.Status.SHOOTING
-                    || status == ShootCommand.Status.SHOOTING_LOW_RPM
-                    || status == ShootCommand.Status.SHOOTING_NO_ENCODER;
-            if (nowShooting && lastShootStatus == ShootCommand.Status.SPINNING_UP) gamepad1.rumble(150);
-            if (status == ShootCommand.Status.EMPTY) gamepad1.rumbleBlips(3);
+            if (status == ShootCommand.Status.SHOOTING && lastShootStatus != ShootCommand.Status.SHOOTING) {
+                gamepad1.rumble(150);
+            }
             lastShootStatus = status;
         }
     }
@@ -183,14 +171,7 @@ public class ChunkMode extends RobotOpMode {
                 () -> robot.intake.setOuttaking(false));
 
         // shoot, waits for the aim unless there's no camera to aim with
-        shootCommand = new ShootCommand(
-                robot.shooter,
-                robot.gate,
-                robot.intake,
-                () -> !autoAimEnabled
-                        || !robot.limelight.isAlive()
-                        || (robot.turret.isReadyToShoot() && robot.limelight.hasTarget()),
-                this::shootRpm);
+        shootCommand = robot.shootCommand(() -> autoAimEnabled, robot::tableRpm);
 
         new Trigger(this::intakeHeld).whileActiveOnce(intakeCommand);
         new Trigger(this::shootHeld).whileActiveOnce(shootCommand);
@@ -324,9 +305,6 @@ public class ChunkMode extends RobotOpMode {
         return gamepad.getTrigger(GamepadKeys.Trigger.RIGHT_TRIGGER) > TRIGGER_THRESHOLD;
     }
 
-    private double shootRpm() {
-        return Shooter.SHOT_TABLE.get(shotDistance()).rpm;
-    }
 
     // the camera's distance (smoothed, held through short dropouts), otherwise the fixed shot
     private double shotDistance() {

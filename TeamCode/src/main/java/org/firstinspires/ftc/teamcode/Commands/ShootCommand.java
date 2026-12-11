@@ -11,22 +11,16 @@ import java.util.function.BooleanSupplier;
 import java.util.function.DoubleSupplier;
 
 /**
- * Spins the flywheel up, opens the gate once it's close to speed and the aim is ready, then feeds
- * balls with the intake wheels until it ends. Counts shots so auto can stop after N.
- * Runs until cancelled (teleop: let go of RT). For auto use .interruptOn(() -> shots >= 3).
- *
- * When things go wrong it keeps shooting instead of sitting there:
- *   can't reach speed (low battery, drag): after SPINUP_TIMEOUT_MS it opens at FALLBACK_MIN_FRACTION
- *   no flywheel encoder: full power, opens after BLIND_SPINUP_MS
- *   jam (feeding but no shot for JAM_TIMEOUT_MS): backs the balls out for UNJAM_MS, MAX_UNJAMS tries
- *   no aim (no tag, camera trouble): shoots wherever it's pointing after AIM_WAIT_MS
- *
- * And so it doesn't throw short shots: if the flywheel drops GATE_CLOSE_BELOW_RPM under where it opened (low
- * battery, a pile of balls back to back) the gate closes until it's back up to speed.
+ * Spins the flywheel up and feeds balls, one rule for the gate:
+ *   open only while the flywheel is within Shooter.SHOOT_DEADBAND_RPM of the target, the intake is down,
+ *   and the aim is ready (or AIM_WAIT_MS has passed, a camera that can't see shouldn't cost the match).
+ * Anything else closes it. So every ball goes out at the right speed: after each ball's dip the gate
+ * waits for the flywheel to come back. ShotTuner uses the same rule.
+ * Runs until cancelled (teleop: let go of RT). Auto: finishWhen(...).
  */
 public class ShootCommand extends CommandBase {
 
-    public enum Status { IDLE, SPINNING_UP, SHOOTING, SHOOTING_LOW_RPM, SHOOTING_NO_ENCODER, RECOVERING, UNJAMMING, EMPTY }
+    public enum Status { IDLE, SPINNING_UP, WAITING_FOR_AIM, SHOOTING }
 
     private final ShooterSubsystem shooter;
     private final ShooterGateSubsystem gate;
@@ -35,13 +29,13 @@ public class ShootCommand extends CommandBase {
     private final DoubleSupplier rpm;
 
     private long startNanos;
-    private long lastProgressNanos;
-    private long unjamUntilNanos;
-    private int unjams;
+    private boolean everOpened;
+    // how long the gate has been open since the last ball went out: open with nothing coming = empty
+    private double openMsSinceShot;
     private int lastShots;
+    private long lastNanos;
     private Status status = Status.IDLE;
-    private double openedAtRpm; // what "up to speed" meant when the gate opened
-    private int pauses; // how many times it closed the gate to let the flywheel recover
+    private BooleanSupplier finishWhen = () -> false;
 
     /**
      * @param aimReady true when the turret is on target (or we're aiming by hand)
@@ -54,7 +48,7 @@ public class ShootCommand extends CommandBase {
         this.intake = intake;
         this.aimReady = aimReady;
         this.rpm = rpm;
-        // not the intake: it takes a feed request instead, so you can intake while shooting
+        // not the intake: it takes requests instead, so you can intake while shooting
         addRequirements(shooter, gate);
     }
 
@@ -64,106 +58,86 @@ public class ShootCommand extends CommandBase {
         shooter.setRPM(Double.isNaN(target) ? Shooter.SHOOT_RPM : target);
         shooter.resetShotCount();
         gate.close();
+        intake.setShooting(true); // intake down, it has to be to feed
         startNanos = System.nanoTime();
-        unjamUntilNanos = 0;
-        unjams = 0;
+        everOpened = false;
+        openMsSinceShot = 0;
         lastShots = 0;
-        pauses = 0;
+        lastNanos = startNanos;
         status = Status.SPINNING_UP;
     }
 
     @Override
     public void execute() {
-        long now = System.nanoTime();
         double target = rpm.getAsDouble();
-        if (!Double.isNaN(target)) {
-            shooter.setRPM(target);
+        if (!Double.isNaN(target)) shooter.setRPM(target);
+
+        boolean aimed = aimReady.getAsBoolean()
+                || (System.nanoTime() - startNanos) / 1e6 >= Shooter.AIM_WAIT_MS;
+        boolean ready = shooter.isAtSpeed() && intake.isPivotThere();
+        boolean open = ready && aimed;
+
+        if (open) gate.open();
+        else gate.close();
+        everOpened |= open;
+
+        long now = System.nanoTime();
+        if (shooter.getShotsFired() != lastShots) {
+            lastShots = shooter.getShotsFired();
+            openMsSinceShot = 0;
+        } else if (open) {
+            openMsSinceShot += (now - lastNanos) / 1e6;
         }
+        lastNanos = now;
+        status = open ? Status.SHOOTING : ready ? Status.WAITING_FOR_AIM : Status.SPINNING_UP;
 
-        // once it opens it stays open until we let go, so the rpm dip from each ball doesn't stall feeding
-        double elapsedMs = (now - startNanos) / 1e6;
-        if (!gate.isOpen() && (aimReady.getAsBoolean() || elapsedMs >= Shooter.AIM_WAIT_MS)) {
-            double goal = shooter.getTargetRPM();
-            if (!shooter.canMeasureRpm()) {
-                if (elapsedMs >= Shooter.BLIND_SPINUP_MS) open(now, Status.SHOOTING_NO_ENCODER);
-            } else if (shooter.getRPM() >= goal - Shooter.GATE_OPEN_MARGIN_RPM) {
-                open(now, Status.SHOOTING);
-            } else if (elapsedMs >= Shooter.SPINUP_TIMEOUT_MS
-                    && shooter.getRPM() >= goal * Shooter.FALLBACK_MIN_FRACTION) {
-                open(now, Status.SHOOTING_LOW_RPM);
-            }
-        }
-
-        // flywheel sagged too far (not a normal ball's dip): stop feeding until it's back up
-        if (gate.isOpen() && Shooter.GATE_CLOSE_BELOW_RPM > 0 && shooter.canMeasureRpm()
-                && now >= unjamUntilNanos
-                && shooter.getRPM() < openedAtRpm - Shooter.GATE_CLOSE_BELOW_RPM) {
-            gate.close();
-            pauses++;
-            status = Status.RECOVERING;
-        }
-
-        if (gate.isOpen()) checkJam(now);
-
-        boolean unjamming = now < unjamUntilNanos;
-        intake.setUnjamming(unjamming);
-        intake.setFeeding(gate.isOpen() && !unjamming);
-        shooter.setCountingShots(gate.isOpen() && !unjamming);
-    }
-
-    private void open(long now, Status why) {
-        gate.open();
-        lastProgressNanos = now;
-        status = why;
-        // the low-rpm fallback opened below the target on purpose, so measure the sag from where it was
-        openedAtRpm = why == Status.SHOOTING_LOW_RPM ? shooter.getRPM() : shooter.getTargetRPM();
+        intake.setFeeding(open);
+        // count from the first time it opens: before that it's just spinning up, which isn't a shot
+        shooter.setCountingShots(everOpened);
     }
 
     /**
-     * How many times it closed the gate this shot to let the flywheel recover
+     * The gate has been open this long with no ball going out, so there's nothing left to shoot.
+     * More reliable than counting: two balls back to back can look like one dip
      */
-    public int getPauses() {
-        return pauses;
+    public boolean isEmpty(long emptyAfterMs) {
+        return everOpened && openMsSinceShot >= emptyAfterMs;
     }
 
-    private void checkJam(long now) {
-        int shots = shooter.getShotsFired();
-        if (shots != lastShots) {
-            // a ball went through, all good
-            lastShots = shots;
-            lastProgressNanos = now;
-            unjams = 0;
-            if (status == Status.UNJAMMING || status == Status.EMPTY) status = Status.SHOOTING;
-            return;
-        }
-        if (now < unjamUntilNanos) return;
-        if (status == Status.UNJAMMING) status = Status.SHOOTING;
-        if (!Shooter.JAM_DETECTION || !shooter.canMeasureRpm()) return;
-        if ((now - lastProgressNanos) / 1e6 < Shooter.JAM_TIMEOUT_MS) return;
-
-        if (unjams < Shooter.MAX_UNJAMS) {
-            unjams++;
-            unjamUntilNanos = now + (long) (Shooter.UNJAM_MS * 1e6);
-            lastProgressNanos = unjamUntilNanos; // give it a full timeout after the pulse
-            status = Status.UNJAMMING;
-        } else {
-            status = Status.EMPTY; // tried, nothing came out, probably out of balls
-        }
+    /**
+     * The gate has opened at least once this volley (works inside a command group too, unlike getStatus)
+     */
+    public boolean hasStartedShooting() {
+        return everOpened;
     }
 
     public Status getStatus() {
         return isScheduled() ? status : Status.IDLE;
     }
 
+    /**
+     * Auto: ends by itself (and stops the flywheel) once this is true. Teleop never sets it, letting go ends it.
+     * Don't use .interruptOn()/.withTimeout() for this: nested SolversLib races skip end(), so the
+     * flywheel stayed on
+     */
+    public ShootCommand finishWhen(BooleanSupplier done) {
+        finishWhen = done;
+        return this;
+    }
+
+    public double elapsedMs() {
+        return (System.nanoTime() - startNanos) / 1e6;
+    }
+
     @Override
     public boolean isFinished() {
-        return false;
+        return finishWhen.getAsBoolean();
     }
 
     @Override
     public void end(boolean interrupted) {
         intake.setFeeding(false);
-        intake.setUnjamming(false);
+        intake.setShooting(false);
         shooter.setCountingShots(false);
         gate.close();
         shooter.stop();

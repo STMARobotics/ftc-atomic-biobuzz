@@ -130,6 +130,10 @@ public class DrivetrainSubsystem extends SubsystemBase {
     /**
      * @return true while following a path, useful for ending auto commands
      */
+    public com.pedropathing.follower.Follower follower() {
+        return follower;
+    }
+
     public boolean isBusy() {
         return follower.isBusy();
     }

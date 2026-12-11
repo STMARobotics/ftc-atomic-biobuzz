@@ -26,8 +26,7 @@ public class JustMoveAuto extends RobotOpMode {
 
     @Override
     protected void setup() {
-        // auto is allowed to move in init, and the intake has to start stowed
-        robot.intake.stowNow();
+        // RobotOpMode already stows the intake in init
     }
 
     @Override
