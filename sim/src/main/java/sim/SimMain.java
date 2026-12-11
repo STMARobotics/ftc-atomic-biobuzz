@@ -3,6 +3,9 @@ package sim;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 
+import org.firstinspires.ftc.teamcode.auto.RobotAutoEditor;
+import org.firstinspires.ftc.teamcode.autokit.AutoServer;
+
 import java.awt.Desktop;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -45,6 +48,8 @@ public final class SimMain {
         }
 
         engine.start();
+        // the auto editor, this PC only. Not for the website's visitors: it edits the files in the repo
+        if (parent == null) startAutoEditor();
 
         // 0.0.0.0 = reachable from other computers on the network, SIM_HOST=localhost keeps it to this PC
         String host = System.getProperty("sim.host", System.getenv().getOrDefault("SIM_HOST", "0.0.0.0"));
@@ -70,6 +75,15 @@ public final class SimMain {
             } catch (Exception ignored) {
                 // open it yourself
             }
+        }
+    }
+
+    private static void startAutoEditor() {
+        try {
+            RobotAutoEditor.start();
+            System.out.println("[sim] Auto editor at http://localhost:" + AutoServer.PORT);
+        } catch (IOException e) {
+            System.out.println("[sim] The auto editor didn't start (is another sim running?): " + e.getMessage());
         }
     }
 

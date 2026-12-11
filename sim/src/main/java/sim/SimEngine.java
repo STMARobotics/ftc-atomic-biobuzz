@@ -3,14 +3,20 @@ package sim;
 import com.qualcomm.robotcore.eventloop.opmode.Autonomous;
 import com.qualcomm.robotcore.eventloop.opmode.Disabled;
 import com.qualcomm.robotcore.eventloop.opmode.OpMode;
+import com.qualcomm.robotcore.eventloop.opmode.OpModeManager;
+import com.qualcomm.robotcore.eventloop.opmode.OpModeRegistrar;
 import com.qualcomm.robotcore.eventloop.opmode.SimOpModeRunner;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
 import com.qualcomm.robotcore.hardware.Gamepad;
 
+import org.firstinspires.ftc.robotcore.internal.opmode.OpModeMeta;
+
 import java.io.File;
 import java.io.PrintWriter;
 import java.io.StringWriter;
+import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.lang.reflect.Proxy;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -18,6 +24,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Callable;
 import java.util.stream.Stream;
 
 /**
@@ -33,7 +40,7 @@ public final class SimEngine {
     private final SimTelemetry telemetry = new SimTelemetry();
     private final Gamepad input1 = new Gamepad();
     private final Gamepad input2 = new Gamepad();
-    private final Map<String, Class<? extends OpMode>> opModes = new LinkedHashMap<>();
+    private final Map<String, Callable<OpMode>> opModes = new LinkedHashMap<>();
     private final Map<String, Boolean> opModeIsAuto = new LinkedHashMap<>();
 
     private volatile SimOpModeRunner runner;
@@ -42,6 +49,7 @@ public final class SimEngine {
     private Thread physicsThread;
 
     public SimEngine() {
+        SimAutos.use();
         findOpModes();
     }
 
@@ -78,7 +86,6 @@ public final class SimEngine {
 
     // ---------------------------------------------------------------- OpModes
 
-    @SuppressWarnings("unchecked")
     private void findOpModes() {
         try {
             Path classes = Paths.get(OpModeLocator.class.getProtectionDomain().getCodeSource().getLocation().toURI());
@@ -93,6 +100,7 @@ public final class SimEngine {
             for (String className : names) {
                 try {
                     Class<?> c = Class.forName(className, false, SimEngine.class.getClassLoader());
+                    runRegistrars(c);
                     if (!OpMode.class.isAssignableFrom(c) || Modifier.isAbstract(c.getModifiers())) continue;
                     if (c.isAnnotationPresent(Disabled.class)) continue;
                     TeleOp teleOp = c.getAnnotation(TeleOp.class);
@@ -100,8 +108,7 @@ public final class SimEngine {
                     if (teleOp == null && auto == null) continue;
                     String name = teleOp != null ? teleOp.name() : auto.name();
                     if (name.isEmpty()) name = c.getSimpleName();
-                    opModes.put(name, (Class<? extends OpMode>) c);
-                    opModeIsAuto.put(name, auto != null);
+                    add(name, auto != null, () -> (OpMode) c.getDeclaredConstructor().newInstance());
                 } catch (Throwable t) {
                     System.out.println("[sim] skipped " + className + ": " + t);
                 }
@@ -111,20 +118,44 @@ public final class SimEngine {
         }
     }
 
+    private void add(String name, boolean auto, Callable<OpMode> opMode) {
+        opModes.put(name, opMode);
+        opModeIsAuto.put(name, auto);
+    }
+
+    // OpModes made in code instead of with an annotation (the autos from the auto editor)
+    private void runRegistrars(Class<?> c) throws Exception {
+        for (Method m : c.getDeclaredMethods()) {
+            if (!m.isAnnotationPresent(OpModeRegistrar.class)) continue;
+            OpModeManager manager = (OpModeManager) Proxy.newProxyInstance(OpModeManager.class.getClassLoader(),
+                    new Class<?>[]{OpModeManager.class}, (proxy, method, args) -> {
+                        if (method.getName().equals("register") && args[0] instanceof OpModeMeta
+                                && args[1] instanceof OpMode) {
+                            OpModeMeta meta = (OpModeMeta) args[0];
+                            OpMode instance = (OpMode) args[1];
+                            // like the robot: the same object every run
+                            add(meta.name, meta.flavor == OpModeMeta.Flavor.AUTONOMOUS, () -> instance);
+                        }
+                        return null;
+                    });
+            m.invoke(null, manager);
+        }
+    }
+
     // anything from the main classes dir works as an anchor
     private static final class OpModeLocator {}
 
     public synchronized void initOpMode(String name) throws Exception {
         stopOpMode();
-        Class<? extends OpMode> c = opModes.get(name);
-        if (c == null) throw new IllegalArgumentException("No OpMode named " + name);
+        Callable<OpMode> factory = opModes.get(name);
+        if (factory == null) throw new IllegalArgumentException("No OpMode named " + name);
         boolean auto = opModeIsAuto.get(name);
         errorText = null;
         world.resetForNewOpMode(auto);
         world.phase = SimWorld.Phase.INIT;
         opModeName = name;
         try {
-            OpMode opMode = c.getDeclaredConstructor().newInstance();
+            OpMode opMode = factory.call();
             runner = new SimOpModeRunner(opMode, new SimHardwareMap(world), telemetry.telemetry, input1, input2);
             runner.init();
         } catch (Throwable t) {

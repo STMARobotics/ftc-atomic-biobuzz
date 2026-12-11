@@ -14,6 +14,7 @@ import static com.pedropathing.ivy.commands.Commands.*;
 import static com.pedropathing.ivy.groups.Groups.sequential;
 import static org.firstinspires.ftc.teamcode.util.SmartFollow.follow; // gives up on a path when stuck
 import com.qualcomm.robotcore.eventloop.opmode.Autonomous;
+import com.qualcomm.robotcore.eventloop.opmode.Disabled;
 import com.qualcomm.robotcore.eventloop.opmode.LinearOpMode;
 import org.firstinspires.ftc.teamcode.pedro.Constants;
 import com.qualcomm.robotcore.hardware.Servo;
@@ -21,6 +22,7 @@ import org.firstinspires.ftc.teamcode.RobotConstants;
 import org.firstinspires.ftc.teamcode.util.Devices;
 import com.pedropathing.paths.interpolator.Interpolator;
 
+@Disabled // replaced by the web editor version (assets/auto/autos). Delete this line to get the Java one back
 @Autonomous(name = "Chunks Delight", group = "Autonomous")
 public class ChunksDelightAuto extends LinearOpMode {
 

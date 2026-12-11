@@ -7,6 +7,7 @@ import com.seattlesolvers.solverslib.command.CommandOpMode;
 import com.seattlesolvers.solverslib.command.CommandScheduler;
 
 import org.firstinspires.ftc.teamcode.Robot;
+import org.firstinspires.ftc.teamcode.autokit.AutoLive;
 import org.firstinspires.ftc.teamcode.util.Alliance;
 import org.firstinspires.ftc.teamcode.util.MatchLog;
 import org.firstinspires.ftc.teamcode.util.PoseStorage;
@@ -31,7 +32,6 @@ public abstract class RobotOpMode extends CommandOpMode {
     private long lastLoopNanos = 0;
     private long lastLogNanos = 0;
     private MatchLog log;
-    private final boolean isAuto = getClass().isAnnotationPresent(Autonomous.class);
 
     @Override
     public final void initialize() {
@@ -40,8 +40,24 @@ public abstract class RobotOpMode extends CommandOpMode {
         robot = new Robot(hardwareMap, startPose());
         register(robot.subsystems());
         robot.intake.stowNow(); // every OpMode starts with the intake and flower stowed
-        log = new MatchLog(getClass().getSimpleName(), Robot.LOG_COLUMNS);
+        log = new MatchLog(name(), Robot.LOG_COLUMNS);
+        lastLoopNanos = 0;
+        lastLogNanos = 0;
         setup();
+    }
+
+    /**
+     * Autos save their pose for teleop
+     */
+    protected boolean isAuto() {
+        return getClass().isAnnotationPresent(Autonomous.class);
+    }
+
+    /**
+     * For the match log's file name
+     */
+    protected String name() {
+        return getClass().getSimpleName();
     }
 
     /**
@@ -87,7 +103,8 @@ public abstract class RobotOpMode extends CommandOpMode {
         if (lastLoopNanos != 0) loopMs = (now - lastLoopNanos) / 1e6;
         lastLoopNanos = now;
 
-        if (isAuto) PoseStorage.save(robot.drive.pose(), alliance());
+        if (isAuto()) PoseStorage.save(robot.drive.pose(), alliance());
+        AutoLive.pose(name(), robot.drive.pose()); // the web editor draws the robot there
         if ((now - lastLogNanos) / 1e9 >= LOG_EVERY_SEC) {
             lastLogNanos = now;
             log.row(robot.logRow(loopMs));

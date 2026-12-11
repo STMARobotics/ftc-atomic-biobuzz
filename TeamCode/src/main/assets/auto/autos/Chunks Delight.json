@@ -1,0 +1,166 @@
+{
+  "version": "2.0.0",
+  "startPoint": {
+    "x": 54.567,
+    "y": 8.2124,
+    "headingDeg": 180
+  },
+  "lines": [
+    {
+      "id": "poststartgrab",
+      "color": "#60a5fa",
+      "name": "Post start grab",
+      "kind": "atomic",
+      "endPoint": {
+        "x": 10,
+        "y": 8.3
+      },
+      "controlPoints": [],
+      "heading": {
+        "type": "linear",
+        "startDeg": 180,
+        "endDeg": 180
+      }
+    },
+    {
+      "id": "crossmapsnipe",
+      "color": "#f472b6",
+      "name": "Cross map snipe",
+      "kind": "atomic",
+      "endPoint": {
+        "x": 46.6386,
+        "y": 127
+      },
+      "controlPoints": [
+        {
+          "x": 28.3843,
+          "y": 101.6878
+        }
+      ],
+      "heading": {
+        "type": "piecewise",
+        "piecewiseHeading": {
+          "segments": [
+            {
+              "startProgress": 0,
+              "endProgress": 0.1834,
+              "interpolationType": "linear",
+              "parameters": {
+                "startDeg": 180,
+                "endDeg": 90
+              }
+            },
+            {
+              "startProgress": 0.1834,
+              "endProgress": 0.7532,
+              "interpolationType": "tangential"
+            },
+            {
+              "startProgress": 0.7532,
+              "endProgress": 1,
+              "interpolationType": "linear",
+              "parameters": {
+                "startDeg": 69.7581,
+                "endDeg": 90
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "crossmapsnipe20",
+      "color": "#34d399",
+      "name": "Cross map snipe 2",
+      "kind": "atomic",
+      "endPoint": {
+        "x": 18.7467,
+        "y": 46.8716
+      },
+      "controlPoints": [],
+      "heading": {
+        "type": "piecewise",
+        "piecewiseHeading": {
+          "segments": [
+            {
+              "startProgress": 0,
+              "endProgress": 0.2841,
+              "interpolationType": "linear",
+              "parameters": {
+                "startDeg": 90,
+                "endDeg": -113
+              }
+            },
+            {
+              "startProgress": 0.2841,
+              "endProgress": 0.7,
+              "interpolationType": "tangential"
+            },
+            {
+              "startProgress": 0.7,
+              "endProgress": 1,
+              "interpolationType": "linear",
+              "parameters": {
+                "startDeg": -109.1925,
+                "endDeg": 180
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "epicparkmaneuver",
+      "color": "#fbbf24",
+      "name": "Epic park maneuver",
+      "kind": "atomic",
+      "endPoint": {
+        "x": 11.3997,
+        "y": 88.5771
+      },
+      "controlPoints": [
+        {
+          "x": 21.5794,
+          "y": 69.5303
+        }
+      ],
+      "heading": {
+        "type": "linear",
+        "startDeg": 180,
+        "endDeg": 0
+      }
+    }
+  ],
+  "routine": [
+    {
+      "type": "path",
+      "id": "poststartgrab"
+    },
+    {
+      "type": "path",
+      "id": "crossmapsnipe"
+    },
+    {
+      "type": "path",
+      "id": "crossmapsnipe20"
+    },
+    {
+      "type": "path",
+      "id": "epicparkmaneuver"
+    }
+  ],
+  "shapes": [],
+  "robot": {
+    "forwardVelocity": 47.9,
+    "strafeVelocity": 38.4,
+    "aVelocity": 3.14159,
+    "kFriction": 0.1,
+    "rLength": 16,
+    "rWidth": 16,
+    "drivetrainOffsetX": 0,
+    "drivetrainOffsetY": 0,
+    "safetyMargin": 1,
+    "maxAcceleration": 40,
+    "maxDeceleration": 40
+  }
+}

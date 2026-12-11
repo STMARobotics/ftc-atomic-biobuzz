@@ -1,0 +1,459 @@
+{
+  "version": "2.0.0",
+  "startPoint": {
+    "x": 61.822,
+    "y": 131.9496,
+    "headingDeg": 90
+  },
+  "lines": [
+    {
+      "id": "toFlower",
+      "color": "#60a5fa",
+      "name": "To the first flower",
+      "events": [
+        {
+          "when": "fromStart",
+          "value": 8,
+          "steps": [
+            {
+              "type": "command",
+              "name": "flower",
+              "args": {
+                "down": true
+              }
+            }
+          ]
+        }
+      ],
+      "kind": "compound",
+      "segments": [
+        {
+          "id": "slide",
+          "color": "#60a5fa",
+          "name": "Slide over",
+          "speed": 0.5,
+          "kind": "atomic",
+          "endPoint": {
+            "x": 46.5338,
+            "y": 112.5
+          },
+          "controlPoints": [
+            {
+              "x": 59.6426,
+              "y": 107.6325
+            },
+            {
+              "x": 46.5338,
+              "y": 103.5
+            }
+          ],
+          "heading": {
+            "type": "linear",
+            "startDeg": 90,
+            "endDeg": 90
+          }
+        },
+        {
+          "id": "headOn",
+          "color": "#60a5fa",
+          "name": "Head on into it",
+          "speed": 0.2,
+          "kind": "atomic",
+          "endPoint": {
+            "x": 46.5338,
+            "y": 126.5
+          },
+          "controlPoints": [],
+          "heading": {
+            "type": "linear",
+            "startDeg": 90,
+            "endDeg": 90
+          }
+        }
+      ]
+    },
+    {
+      "id": "toTurnSpot",
+      "color": "#f472b6",
+      "name": "Across",
+      "events": [
+        {
+          "when": "fromStart",
+          "value": 6,
+          "steps": [
+            {
+              "type": "command",
+              "name": "flower",
+              "args": {
+                "down": false
+              }
+            },
+            {
+              "type": "command",
+              "name": "intake",
+              "args": {
+                "on": false
+              }
+            }
+          ]
+        }
+      ],
+      "kind": "compound",
+      "segments": [
+        {
+          "id": "leave",
+          "color": "#f472b6",
+          "name": "Leave the flower",
+          "kind": "atomic",
+          "endPoint": {
+            "x": 28.8991,
+            "y": 110.3649
+          },
+          "controlPoints": [],
+          "heading": {
+            "type": "linear",
+            "startDeg": 90,
+            "endDeg": 90
+          }
+        },
+        {
+          "id": "down",
+          "color": "#f472b6",
+          "name": "Down the field",
+          "kind": "atomic",
+          "endPoint": {
+            "x": 29,
+            "y": 46
+          },
+          "controlPoints": [],
+          "heading": {
+            "type": "linear",
+            "startDeg": 90,
+            "endDeg": 180
+          }
+        }
+      ]
+    },
+    {
+      "id": "toOtherFlower",
+      "color": "#34d399",
+      "name": "To the other flower",
+      "events": [
+        {
+          "when": "fromStart",
+          "value": 0,
+          "steps": [
+            {
+              "type": "command",
+              "name": "flower",
+              "args": {
+                "down": true
+              }
+            }
+          ]
+        }
+      ],
+      "kind": "atomic",
+      "endPoint": {
+        "x": 16.4535,
+        "y": 46.0276
+      },
+      "controlPoints": [],
+      "heading": {
+        "type": "linear",
+        "startDeg": 180,
+        "endDeg": 180
+      }
+    },
+    {
+      "id": "toShootSpot",
+      "color": "#fbbf24",
+      "name": "To the shooting spot",
+      "events": [
+        {
+          "when": "fromStart",
+          "value": 6,
+          "steps": [
+            {
+              "type": "command",
+              "name": "flower",
+              "args": {
+                "down": false
+              }
+            },
+            {
+              "type": "command",
+              "name": "intake",
+              "args": {
+                "on": false
+              }
+            }
+          ]
+        }
+      ],
+      "kind": "compound",
+      "segments": [
+        {
+          "id": "backOff",
+          "color": "#fbbf24",
+          "name": "Back off",
+          "kind": "atomic",
+          "endPoint": {
+            "x": 29,
+            "y": 46
+          },
+          "controlPoints": [],
+          "heading": {
+            "type": "linear",
+            "startDeg": 180,
+            "endDeg": 180
+          }
+        },
+        {
+          "id": "toStart",
+          "color": "#fbbf24",
+          "name": "To the spot",
+          "kind": "atomic",
+          "endPoint": {
+            "x": 38.4496,
+            "y": 8.7594,
+            "link": "Start"
+          },
+          "controlPoints": [],
+          "heading": {
+            "type": "linear",
+            "startDeg": 180,
+            "endDeg": 180
+          }
+        }
+      ]
+    },
+    {
+      "id": "toGrab",
+      "color": "#a78bfa",
+      "name": "To the wall",
+      "speed": 0.4,
+      "kind": "atomic",
+      "endPoint": {
+        "x": 13,
+        "y": 8.7463,
+        "link": "Wall grab"
+      },
+      "controlPoints": [],
+      "heading": {
+        "type": "linear",
+        "startDeg": 180,
+        "endDeg": 180
+      }
+    },
+    {
+      "id": "backToShoot",
+      "color": "#fb7185",
+      "name": "Back to shoot",
+      "kind": "atomic",
+      "endPoint": {
+        "x": 38.4496,
+        "y": 8.7594,
+        "link": "Start"
+      },
+      "controlPoints": [],
+      "heading": {
+        "type": "linear",
+        "startDeg": 180,
+        "endDeg": 180
+      }
+    },
+    {
+      "id": "toPark",
+      "color": "#22d3ee",
+      "name": "Park",
+      "kind": "compound",
+      "segments": [
+        {
+          "id": "lane",
+          "color": "#22d3ee",
+          "name": "Up to the lane",
+          "kind": "atomic",
+          "endPoint": {
+            "x": 29,
+            "y": 124
+          },
+          "controlPoints": [],
+          "heading": {
+            "type": "linear",
+            "startDeg": 180,
+            "endDeg": 90
+          }
+        },
+        {
+          "id": "park",
+          "color": "#22d3ee",
+          "name": "Into the spot",
+          "kind": "atomic",
+          "endPoint": {
+            "x": 12,
+            "y": 124
+          },
+          "controlPoints": [],
+          "heading": {
+            "type": "linear",
+            "startDeg": 90,
+            "endDeg": 0
+          }
+        }
+      ]
+    }
+  ],
+  "routine": [
+    {
+      "type": "command",
+      "name": "aimForShot",
+      "args": {
+        "shot": "Flower"
+      }
+    },
+    {
+      "type": "path",
+      "id": "toFlower"
+    },
+    {
+      "type": "command",
+      "name": "waitForHiveTip",
+      "args": {
+        "timeoutMs": 5000
+      }
+    },
+    {
+      "type": "command",
+      "name": "intake",
+      "args": {
+        "on": true
+      }
+    },
+    {
+      "type": "command",
+      "name": "shoot",
+      "args": {
+        "shot": "Flower",
+        "balls": 8,
+        "timeoutMs": 12000,
+        "emptyAfterMs": 4000
+      }
+    },
+    {
+      "type": "command",
+      "name": "aimTurret",
+      "args": {
+        "degrees": 0
+      }
+    },
+    {
+      "type": "path",
+      "id": "toTurnSpot"
+    },
+    {
+      "type": "command",
+      "name": "intake",
+      "args": {
+        "on": true
+      }
+    },
+    {
+      "type": "path",
+      "id": "toOtherFlower"
+    },
+    {
+      "type": "wait",
+      "ms": 2000
+    },
+    {
+      "type": "command",
+      "name": "aimForShot",
+      "args": {
+        "shot": "Preload"
+      }
+    },
+    {
+      "type": "path",
+      "id": "toShootSpot"
+    },
+    {
+      "type": "command",
+      "name": "waitForHiveTip",
+      "args": {
+        "timeoutMs": 5000
+      }
+    },
+    {
+      "type": "command",
+      "name": "shoot",
+      "args": {
+        "shot": "Preload",
+        "balls": 4,
+        "timeoutMs": 5000,
+        "emptyAfterMs": 1200
+      }
+    },
+    {
+      "type": "command",
+      "name": "intake",
+      "args": {
+        "on": true
+      }
+    },
+    {
+      "type": "path",
+      "id": "toGrab"
+    },
+    {
+      "type": "wait",
+      "ms": 3000
+    },
+    {
+      "type": "command",
+      "name": "intake",
+      "args": {
+        "on": false
+      }
+    },
+    {
+      "type": "path",
+      "id": "backToShoot"
+    },
+    {
+      "type": "command",
+      "name": "shoot",
+      "args": {
+        "shot": "Preload",
+        "balls": 4,
+        "timeoutMs": 5000,
+        "emptyAfterMs": 1200
+      }
+    },
+    {
+      "type": "command",
+      "name": "aimTurret",
+      "args": {
+        "degrees": 0
+      }
+    },
+    {
+      "type": "path",
+      "id": "toPark"
+    }
+  ],
+  "shapes": [],
+  "robot": {
+    "forwardVelocity": 47.9,
+    "strafeVelocity": 38.4,
+    "aVelocity": 3.14159,
+    "kFriction": 0.1,
+    "rLength": 16,
+    "rWidth": 16,
+    "drivetrainOffsetX": 0,
+    "drivetrainOffsetY": 0,
+    "safetyMargin": 1,
+    "maxAcceleration": 40,
+    "maxDeceleration": 40
+  }
+}

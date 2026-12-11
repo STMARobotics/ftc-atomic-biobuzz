@@ -1,0 +1,40 @@
+{
+  "field": {
+    "size": 144,
+    "mirror": "rotate"
+  },
+  "points": {
+    "Start": {
+      "x": 38.4496,
+      "y": 8.7594
+    },
+    "Wall grab": {
+      "x": 13,
+      "y": 8.7463
+    },
+    "Flower": {
+      "x": 40.5338,
+      "y": 126.5
+    }
+  },
+  "presets": {
+    "shot": {
+      "Preload": {
+        "turretDeg": 70.2,
+        "rpm": 4100,
+        "pollenHood": 0.72,
+        "nectarHood": 0
+      },
+      "Flower": {
+        "turretDeg": 17,
+        "rpm": 4100,
+        "pollenHood": 0.73,
+        "nectarHood": 0
+      }
+    }
+  },
+  "settings": {
+    "feedSpeed": 0.5,
+    "aimToleranceDeg": 1.5
+  }
+}
